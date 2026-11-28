@@ -7,6 +7,7 @@ the new integration test that uses a local conda channel fixture.
 
 import io
 import json
+import shutil
 import tarfile
 import zipfile
 
@@ -243,7 +244,7 @@ dependencies:
         [initial_env_file],
         lockfile_path=lockfile_path,
         platforms=["linux-64"],
-        conda_exe="mamba",
+        conda_exe=shutil.which("mamba"),  # or whatever conda-lock chooses
         mapping_url=DEFAULT_MAPPING_URL,
     )
 
@@ -272,7 +273,7 @@ dependencies:
         lockfile_path=lockfile_path,
         platforms=["linux-64"],
         update=["tzdata"],
-        conda_exe="mamba",
+        conda_exe=shutil.which("mamba"),  # or whatever conda-lock chooses
         mapping_url=DEFAULT_MAPPING_URL,
     )
 

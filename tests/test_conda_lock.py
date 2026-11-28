@@ -134,6 +134,10 @@ if typing.TYPE_CHECKING:
 
 TESTS_DIR = Path(__file__).parent
 
+# Some tests prepare a lockfile with mamba because it is fast. Without mamba,
+# conda-lock chooses the executable.
+MAMBA_IF_INSTALLED = shutil.which("mamba")
+
 
 @pytest.fixture(autouse=True)
 def logging_setup(caplog):
@@ -1538,7 +1542,9 @@ def test_run_lock_with_update(
     if is_micromamba(conda_exe):
         monkeypatch.setenv("CONDA_FLAGS", "-v")
     pre_environment = update_environment.parent / "environment-preupdate.yml"
-    run_lock([pre_environment], conda_exe="mamba", mapping_url=DEFAULT_MAPPING_URL)
+    run_lock(
+        [pre_environment], conda_exe=MAMBA_IF_INSTALLED, mapping_url=DEFAULT_MAPPING_URL
+    )
     # files should be ready now
     run_lock(
         [pre_environment],
@@ -1659,7 +1665,9 @@ def test_run_lock_with_locked_environment_files(
     """run_lock() with default args uses source files from lock"""
     monkeypatch.chdir(update_environment.parent)
     pre_environment = update_environment.parent / "environment-preupdate.yml"
-    run_lock([pre_environment], conda_exe="mamba", mapping_url=DEFAULT_MAPPING_URL)
+    run_lock(
+        [pre_environment], conda_exe=MAMBA_IF_INSTALLED, mapping_url=DEFAULT_MAPPING_URL
+    )
     make_lock_files = MagicMock()
     monkeypatch.setattr("conda_lock.conda_lock.make_lock_files", make_lock_files)
     run_lock(
@@ -1688,7 +1696,7 @@ def test_run_lock_relative_source_path(
     run_lock(
         [environment],
         lockfile_path=lockfile,
-        conda_exe="mamba",
+        conda_exe=MAMBA_IF_INSTALLED,
         mapping_url=DEFAULT_MAPPING_URL,
     )
     lock_content = parse_conda_lock_file(lockfile)
