@@ -176,10 +176,7 @@ def _do_validate_platform(platform: str) -> tuple[bool, str]:
 
 def do_validate_platform(lockfile: str) -> None:
     platform_lockfile = extract_platform(lockfile)
-    try:
-        success, platform_sys = _do_validate_platform(platform_lockfile)
-    except KeyError:
-        raise RuntimeError(f"Unknown platform type in lockfile '{platform_lockfile}'.")
+    success, platform_sys = _do_validate_platform(platform_lockfile)
     if not success:
         raise PlatformValidationError(
             f"Platform in lockfile '{platform_lockfile}' is not compatible with system platform '{platform_sys}'."
