@@ -52,6 +52,7 @@ from conda_lock.export_lock_spec import EditableDependency, render_pixi_toml
 from conda_lock.invoke_conda import (
     PathLike,
     _invoke_conda,
+    describe_executable,
     determine_conda_executable,
     is_micromamba,
 )
@@ -446,10 +447,16 @@ def make_lock_files(  # noqa: C901
                 new_lock_content = lock_content_to_persist.merge(fresh_lock_content)
 
             if "lock" in kinds:
+                solver = None
+                if MetadataOption.Solver in metadata_choices:
+                    executable = describe_executable(conda)
+                    version = executable.version or "(unknown version)"
+                    solver = f"{executable.flavor} {version}"
                 write_conda_lock_file(
                     new_lock_content,
                     lockfile_path,
                     metadata_choices=metadata_choices,
+                    solver=solver,
                 )
                 print(
                     " - Install lock using:",

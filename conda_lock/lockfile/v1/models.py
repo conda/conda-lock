@@ -161,6 +161,9 @@ class MetadataOption(enum.Enum):
     GitUserEmail = "git_user_email"
     InputMd5 = "input_md5"
     InputSha = "input_sha"
+    # These two are written to the comment at the top of the lockfile.
+    CondaLockVersion = "conda_lock_version"
+    Solver = "solver"
 
 
 class TimeMeta(StrictModel):
