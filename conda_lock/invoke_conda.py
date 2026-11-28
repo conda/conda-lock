@@ -13,7 +13,8 @@ from collections.abc import Iterator, Sequence
 from logging import getLogger
 from typing import IO, TypeAlias
 
-from ensureconda.api import determine_micromamba_version, ensureconda
+from ensureconda import ensure
+from ensureconda.api import determine_micromamba_version
 from packaging.version import Version
 
 from conda_lock.models.channel import Channel
@@ -36,16 +37,19 @@ def _ensureconda(
     conda: bool = False,
     conda_exe: bool = False,
 ) -> pathlib.Path | None:
-    _conda_exe = ensureconda(
-        mamba=mamba,
-        micromamba=micromamba,
-        conda=conda,
-        conda_exe=conda_exe,
-    )
-
-    if _conda_exe is None:
-        return None
-    return pathlib.Path(_conda_exe)
+    targets = [
+        target
+        for target, wanted in [
+            ("mamba", mamba),
+            ("micromamba", micromamba),
+            ("conda", conda),
+            ("conda_standalone", conda_exe),
+        ]
+        if wanted
+    ]
+    # Search and install in the order of ensureconda's old API.
+    found = ensure(targets, install="per-target", probe_version=False)
+    return None if found is None else found.path
 
 
 def _determine_conda_executable(

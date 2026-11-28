@@ -26,7 +26,7 @@ import click
 import yaml
 import yaml.error
 
-from ensureconda.api import ensureconda
+from ensureconda import ensure
 from ensureconda.resolve import platform_subdir
 
 from conda_lock import tempdir_manager
@@ -102,12 +102,7 @@ PLATFORM_PATTERN = re.compile(r"^# platform: (.*)$")
 INPUT_HASH_PATTERN = re.compile(r"^# input_hash: (.*)$")
 
 
-HAVE_MAMBA = (
-    ensureconda(
-        mamba=True, micromamba=False, conda=False, conda_exe=False, no_install=True
-    )
-    is not None
-)
+HAVE_MAMBA = ensure(["mamba"], install="never", probe_version=False) is not None
 
 
 KIND_EXPLICIT: Literal["explicit"] = "explicit"
