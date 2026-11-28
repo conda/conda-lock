@@ -205,10 +205,11 @@ def write_conda_lock_file(
                         continue
                     print(("# " + line).rstrip(), file=f)
 
-            metadata_flags: str = (
-                " ".join([f"--md {md.value}" for md in metadata_choices])
-                if metadata_choices is not None and len(metadata_choices) != 0
-                else ""
+            # In the order of the options: the choices usually arrive as a set.
+            metadata_flags = " ".join(
+                f"--md {md.value}"
+                for md in MetadataOption
+                if md in (metadata_choices or ())
             )
 
             write_section(
@@ -243,7 +244,7 @@ def write_conda_lock_file(
                 To update a single package to the latest version compatible with the version constraints in the source:
                     conda-lock lock {metadata_flags} --lockfile {path.name} --update PACKAGE
                 To re-solve the entire environment, e.g. after changing a version constraint in the source file:
-                    conda-lock {metadata_flags}{" ".join("-f " + path for path in content.metadata.sources)} --lockfile {path.name}
+                    conda-lock {metadata_flags + " " if metadata_flags else ""}{" ".join("-f " + path for path in content.metadata.sources)} --lockfile {path.name}
                 """
             )
         output = content.to_v1().dict_for_output()
