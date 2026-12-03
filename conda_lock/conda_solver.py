@@ -82,7 +82,6 @@ def solve_conda(
     update: list[str],
     platform: str,
     channels: list[Channel],
-    mapping_url: str,
 ) -> dict[str, LockedDependency]:
     """
     Solve (or update a previous solution of) conda specs for the given platform
@@ -170,8 +169,7 @@ def solve_conda(
     # propagate categories from explicit to transitive dependencies
     apply_categories(
         requested={k: v for k, v in specs.items() if v.manager == "conda"},
-        planned=planned,
-        mapping_url=mapping_url,
+        conda_planned=planned,
     )
 
     return planned
