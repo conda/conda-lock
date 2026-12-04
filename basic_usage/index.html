@@ -955,6 +955,12 @@
 <p>Generate a multi-platform lockfile <code>conda-lock.yml</code></p>
 <div class="highlight"><pre><span></span><code>conda-lock<span class="w"> </span>-f<span class="w"> </span>environment.yml<span class="w"> </span>-p<span class="w"> </span>osx-64<span class="w"> </span>-p<span class="w"> </span>linux-64
 </code></pre></div>
+<p>If you already have an environment, conda 26.5 or later can export it directly
+in the unified lockfile format. For example, to export the active environment:</p>
+<div class="highlight"><pre><span></span><code>conda<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--file<span class="w"> </span>conda-lock.yml
+</code></pre></div>
+<p>See conda's <a href="https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html#multi-platform-lockfiles">guide to multi-platform lockfiles</a>
+for selecting an environment by name and including additional platforms.</p>
 <h3 id="creating-an-environment">Creating an Environment</h3>
 <p>Create an environment from the lockfile</p>
 <div class="highlight"><pre><span></span><code>conda-lock<span class="w"> </span>install<span class="w"> </span><span class="o">[</span>-p<span class="w"> </span><span class="o">{</span>prefix<span class="o">}</span><span class="p">|</span>-n<span class="w"> </span><span class="o">{</span>name<span class="o">}]</span>
