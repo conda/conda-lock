@@ -1,5 +1,4 @@
 from conda_lock import conda_solver
-from conda_lock.lookup import DEFAULT_MAPPING_URL
 from conda_lock.models.channel import Channel
 from conda_lock.models.lock_spec import VersionedDependency
 
@@ -49,7 +48,6 @@ def test_solve_conda_merges_duplicate_dependency_specs(monkeypatch) -> None:
             update=[],
             platform="linux-64",
             channels=[Channel.from_string("conda-forge")],
-            mapping_url=DEFAULT_MAPPING_URL,
         )
 
         assert planned["babel"].dependencies["python"] == ">=3.10"
