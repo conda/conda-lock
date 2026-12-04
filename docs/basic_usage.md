@@ -18,6 +18,16 @@ Generate a multi-platform lockfile `conda-lock.yml`
 conda-lock -f environment.yml -p osx-64 -p linux-64
 ```
 
+If you already have an environment, conda 26.5 or later can export it directly
+in the unified lockfile format. For example, to export the active environment:
+
+```shell
+conda export --file conda-lock.yml
+```
+
+See conda's [guide to multi-platform lockfiles](https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html#multi-platform-lockfiles)
+for selecting an environment by name and including additional platforms.
+
 ### Creating an Environment
 
 Create an environment from the lockfile
