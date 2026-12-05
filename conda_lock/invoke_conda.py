@@ -124,6 +124,7 @@ def _invoke_conda(
         bufsize=1,
         universal_newlines=True,
         encoding="utf-8",
+        errors="replace",
         # Keep descendants in a process group we can interrupt together (POSIX).
         start_new_session=True,
     ) as p:
@@ -152,6 +153,13 @@ def _invoke_conda(
             # Stop descendants before Popen.__exit__ blocks on the stdout reader.
             _stop_process_tree(p)
             raise
+
+    if any("\ufffd" in line for stream in (stdout, stderr) for line in stream):
+        logger.warning(
+            "Output from %s contains replacement characters; "
+            "some text may not have been encoded as UTF-8.",
+            conda,
+        )
 
     if check_call and p.returncode != 0:
         raise subprocess.CalledProcessError(
