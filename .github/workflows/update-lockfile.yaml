@@ -162,11 +162,22 @@ jobs:
         # The checkout doesn't persist credentials, so let git push with GH_TOKEN.
         gh auth setup-git
 
+        # Look up the head of the branch. Exit code 2 means that it does not
+        # exist; anything else is an error.
+        remote_head=""
+        status=0
+        refs=$(git ls-remote --exit-code origin "refs/heads/${branch}") || status=$?
+        if [[ "${status}" -eq 0 ]]; then
+          remote_head=$(awk -v ref="refs/heads/${branch}" '$2 == ref { print $1 }' <<< "${refs}")
+        elif [[ "${status}" -ne 2 ]]; then
+          exit "${status}"
+        fi
+
         git add --all
         if git diff --cached --quiet; then
           echo "Dependencies are already up to date."
           # Delete a stale branch so that any open pull request for it gets closed.
-          if git ls-remote --exit-code --heads origin "${branch}" > /dev/null; then
+          if [[ -n "${remote_head}" ]]; then
             git push origin --delete "${branch}"
           fi
           exit 0
