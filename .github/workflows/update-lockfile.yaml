@@ -136,8 +136,27 @@ jobs:
         # This PAT should have read-write permissions for "Pull Requests"
         # and read-write permissions for "Contents".
         GH_TOKEN: ${{ secrets.GH_PAT_FOR_PR_2 }}
-        BRANCH: relock-deps
       run: |
+        # Check the target before touching any branch. Runs on main relock into
+        # relock-deps. A manual run on another branch gets its own head branch,
+        # so that it can neither overwrite nor close the open relock pull request.
+        if [[ "${GITHUB_REF_TYPE}" != branch ]]; then
+          echo "::error::Run this workflow on a branch, not on the ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}."
+          exit 1
+        fi
+        case "${GITHUB_REF_NAME}" in
+          main)
+            branch=relock-deps
+            ;;
+          relock-deps | relock-deps-*)
+            echo "::error::Run this workflow on the branch to relock, not on the relock branch ${GITHUB_REF_NAME}."
+            exit 1
+            ;;
+          *)
+            branch="relock-deps-${GITHUB_REF_NAME}"
+            ;;
+        esac
+
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         # The checkout doesn't persist credentials, so let git push with GH_TOKEN.
@@ -147,23 +166,23 @@ jobs:
         if git diff --cached --quiet; then
           echo "Dependencies are already up to date."
           # Delete a stale branch so that any open pull request for it gets closed.
-          if git ls-remote --exit-code --heads origin "${BRANCH}" > /dev/null; then
-            git push origin --delete "${BRANCH}"
+          if git ls-remote --exit-code --heads origin "${branch}" > /dev/null; then
+            git push origin --delete "${branch}"
           fi
           exit 0
         fi
 
         git commit --message "Relock dependencies"
-        git push --force origin "HEAD:refs/heads/${BRANCH}"
+        git push --force origin "HEAD:refs/heads/${branch}"
 
-        existing_pr=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${BRANCH}" --base "${GITHUB_REF_NAME}" --state open --json number --jq '.[].number')
+        existing_pr=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --base "${GITHUB_REF_NAME}" --state open --json number --jq '.[].number')
         if [[ -n "${existing_pr}" ]]; then
           echo "Updated the existing pull request #${existing_pr}."
         else
           gh pr create \
             --repo "${GITHUB_REPOSITORY}" \
             --base "${GITHUB_REF_NAME}" \
-            --head "${BRANCH}" \
+            --head "${branch}" \
             --title "Relock dependencies" \
             --body "This pull request relocks the dependencies with conda-lock. It is triggered by [update-lockfile](https://github.com/conda/conda-lock/blob/main/.github/workflows/update-lockfile.yaml)." \
             --label conda-lock
