@@ -178,17 +178,32 @@ jobs:
           echo "Dependencies are already up to date."
           # Delete a stale branch so that any open pull request for it gets closed.
           if [[ -n "${remote_head}" ]]; then
-            git push origin --delete "${branch}"
+            git push --force-with-lease="refs/heads/${branch}:${remote_head}" origin ":refs/heads/${branch}"
           fi
           exit 0
         fi
 
-        git commit --message "Relock dependencies"
-        git push --force origin "HEAD:refs/heads/${branch}"
+        # Leave the branch alone if it already holds this relock as one commit on
+        # the current base, so that its pull request checks don't restart for an
+        # unchanged diff.
+        base=$(git rev-parse HEAD)
+        tree=$(git write-tree)
+        if [[ -n "${remote_head}" ]]; then
+          git fetch --quiet --no-tags --depth=2 origin "${remote_head}"
+        fi
+        if [[ -n "${remote_head}" ]] \
+          && [[ "$(git rev-parse "${remote_head}^{tree}")" == "${tree}" ]] \
+          && [[ "$(git show --no-patch --format=%P "${remote_head}")" == "${base}" ]]; then
+          echo "${branch} already holds this relock."
+        else
+          git commit --message "Relock dependencies"
+          # The lease turns a concurrent update of the branch into a failed push.
+          git push --force-with-lease="refs/heads/${branch}:${remote_head}" origin "HEAD:refs/heads/${branch}"
+        fi
 
         existing_pr=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --base "${GITHUB_REF_NAME}" --state open --json number --jq '.[].number')
         if [[ -n "${existing_pr}" ]]; then
-          echo "Updated the existing pull request #${existing_pr}."
+          echo "Pull request #${existing_pr} is open for ${branch}."
         else
           gh pr create \
             --repo "${GITHUB_REPOSITORY}" \
