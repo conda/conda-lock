@@ -201,7 +201,8 @@ jobs:
           git push --force-with-lease="refs/heads/${branch}:${remote_head}" origin "HEAD:refs/heads/${branch}"
         fi
 
-        existing_pr=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --base "${GITHUB_REF_NAME}" --state open --json number --jq '.[].number')
+        # --head also matches pull requests from forks with a branch of the same name.
+        existing_pr=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --base "${GITHUB_REF_NAME}" --state open --json number,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .number')
         if [[ -n "${existing_pr}" ]]; then
           echo "Pull request #${existing_pr} is open for ${branch}."
         else
