@@ -64,7 +64,9 @@ jobs:
           echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
       - name: run-test
         run: |
-          conda-lock --log-level=DEBUG --micromamba -f tests/gdal/environment.yml -p $CONDA_PLATFORM
+          # pip and toolz have the same names on PyPI and Conda. Avoid a live mapping download.
+          conda-lock --log-level=DEBUG --micromamba -f tests/gdal/environment.yml -p $CONDA_PLATFORM \
+            --pypi_to_conda_lookup_file tests/test-lookup/empty-lookup.yml
           conda-lock render -p $CONDA_PLATFORM
           conda-lock render -p $CONDA_PLATFORM --kind=env
           cat conda-$CONDA_PLATFORM.lock
@@ -258,7 +260,8 @@ jobs:
         run: |
           python -m conda lock --help
           python -m conda lock lock --help
-          python -m conda lock --log-level=DEBUG --micromamba -f tests/gdal/environment.yml -p $CONDA_PLATFORM
+          python -m conda lock --log-level=DEBUG --micromamba -f tests/gdal/environment.yml -p $CONDA_PLATFORM \
+            --pypi_to_conda_lookup_file tests/test-lookup/empty-lookup.yml
           python -m conda lock render -p $CONDA_PLATFORM
           python -m conda lock render -p $CONDA_PLATFORM --kind=env
           cat conda-$CONDA_PLATFORM.lock
