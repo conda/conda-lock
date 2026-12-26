@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 def aggregate_lock_specs(
     lock_specs: list[LockSpecification],
     platforms: list[str],
+    *,
+    channel_overrides: list[Channel] | None = None,
+    pip_repository_overrides: list[PipRepository] | None = None,
 ) -> LockSpecification:
     for lock_spec in lock_specs:
         if set(lock_spec.platforms) != set(platforms):
@@ -38,17 +41,14 @@ def aggregate_lock_specs(
 
         dependencies[platform] = list(unique_deps.values())
 
+    # Only reconcile source lists that will actually be used in the solve.
     try:
-        channels = unify_package_sources(
+        channels = channel_overrides or unify_package_sources(
             [lock_spec.channels for lock_spec in lock_specs]
         )
-    except ValueError as e:
-        raise ChannelAggregationError(*e.args)
-
-    try:
         # For discussion see
         # <https://github.com/conda/conda-lock/pull/529#issuecomment-1766060611>
-        pip_repositories = unify_package_sources(
+        pip_repositories = pip_repository_overrides or unify_package_sources(
             [lock_spec.pip_repositories for lock_spec in lock_specs]
         )
     except ValueError as e:

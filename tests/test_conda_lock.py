@@ -1980,6 +1980,51 @@ def test_aggregate_lock_specs_override_version():
     assert agg_spec.dependencies == override_spec.dependencies
 
 
+def test_channel_overrides_replace_conflicting_sources(tmp_path: Path):
+    main = tmp_path / "main.yml"
+    extra = tmp_path / "extra.yml"
+    main.write_text("channels: [conda-forge, private]\ndependencies: [python]\n")
+    extra.write_text("channels: [conda-forge]\ndependencies: [numpy]\n")
+    files = [main, extra]
+
+    with pytest.raises(ChannelAggregationError):
+        make_lock_spec(
+            src_files=files, channel_overrides=[], mapping_url=DEFAULT_MAPPING_URL
+        )
+
+    spec = make_lock_spec(
+        src_files=files,
+        channel_overrides=["private", "conda-forge"],
+        platform_overrides=["linux-64"],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert [channel.url for channel in spec.channels] == ["private", "conda-forge"]
+    assert [dep.name for dep in spec.dependencies["linux-64"]] == ["python", "numpy"]
+
+
+def test_channel_override_does_not_mask_conflicting_pip_repositories(tmp_path: Path):
+    files = [tmp_path / "a.yml", tmp_path / "b.yml"]
+    for path in files:
+        path.write_text(
+            f"pip-repositories: [https://{path.stem}.example.org/simple]\n"
+            "dependencies: [python]\n"
+        )
+    with pytest.raises(ChannelAggregationError):
+        make_lock_spec(
+            src_files=files,
+            channel_overrides=["conda-forge"],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+
+    url = "https://mirror.example.org/simple"
+    spec = make_lock_spec(
+        src_files=files,
+        pip_repository_overrides=[url],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert [repo.url for repo in spec.pip_repositories] == [url]
+
+
 def test_aggregate_lock_specs_invalid_channels():
     """Ensure that aggregating specs from mismatched channel orderings raises an error."""
     base_spec = LockSpecification(

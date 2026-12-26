@@ -98,23 +98,13 @@ def make_lock_spec(
         src_files, platforms=platforms, mapping_url=mapping_url
     )
 
-    aggregated_lock_spec = aggregate_lock_specs(lock_specs, platforms)
-
-    # Use channel overrides if given, otherwise use the channels specified in the
-    # source files.
-    channels = (
-        [Channel.from_string(co) for co in channel_overrides]
-        if channel_overrides
-        else aggregated_lock_spec.channels
-    )
-
-    pip_repositories = (
-        [
-            PipRepository.from_string(repo_override)
-            for repo_override in pip_repository_overrides
-        ]
-        if pip_repository_overrides
-        else aggregated_lock_spec.pip_repositories
+    aggregated_lock_spec = aggregate_lock_specs(
+        lock_specs,
+        platforms,
+        channel_overrides=[Channel.from_string(co) for co in channel_overrides or ()],
+        pip_repository_overrides=[
+            PipRepository.from_string(repo) for repo in pip_repository_overrides or ()
+        ],
     )
 
     if filtered_categories is None:
@@ -136,8 +126,8 @@ def make_lock_spec(
 
     return LockSpecification(
         dependencies=dependencies,
-        channels=channels,
-        pip_repositories=pip_repositories,
+        channels=aggregated_lock_spec.channels,
+        pip_repositories=aggregated_lock_spec.pip_repositories,
         sources=aggregated_lock_spec.sources,
         allow_pypi_requests=aggregated_lock_spec.allow_pypi_requests,
     )
