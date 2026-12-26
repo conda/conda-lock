@@ -216,11 +216,17 @@ def do_conda_install(
     env_prefix = ["env"] if kind == "env" and not is_micromamba(conda) else []
     copy_arg = ["--copy"] if kind != "env" and copy else []
     yes_arg = ["--yes"] if kind != "env" else []
+    # Mamba 2.x and micromamba suppress even critical errors in quiet mode.
+    quiet_arg = (
+        []
+        if pathlib.Path(conda).stem.lower() in {"mamba", "micromamba"}
+        else ["--quiet"]
+    )
 
     additional_args = [
         *env_prefix,
         "create",
-        "--quiet",
+        *quiet_arg,
         *copy_arg,
         "--file",
         str(file),

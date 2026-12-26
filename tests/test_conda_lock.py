@@ -45,6 +45,7 @@ from conda_lock.conda_lock import (
     create_lockfile_from_spec,
     default_virtual_package_repodata,
     determine_conda_executable,
+    do_conda_install,
     do_render,
     extract_input_hash,
     install,
@@ -2320,6 +2321,38 @@ def conda_supports_env(conda_exe: str):
     except subprocess.CalledProcessError:
         return False
     return True
+
+
+@pytest.mark.parametrize("filename", ["explicit.txt", "environment.yml"])
+@pytest.mark.parametrize(
+    ("executable", "quiet"),
+    [
+        ("conda", True),
+        ("conda.exe", True),
+        ("mamba", False),
+        ("MAMBA.EXE", False),
+        ("micromamba", False),
+        ("micromamba.exe", False),
+    ],
+)
+def test_install_quiet_flag(
+    tmp_path: Path, filename: str, executable: str, quiet: bool
+) -> None:
+    lockfile = tmp_path / filename
+    lockfile.touch()
+    with mock.patch("conda_lock.conda_lock._invoke_conda") as invoke:
+        do_conda_install(
+            tmp_path / "bin" / executable,
+            prefix=None,
+            name="test",
+            file=lockfile,
+            copy=False,
+        )
+
+    invoke.assert_called_once()
+    args = invoke.call_args.args[3]
+    assert "create" in args
+    assert ("--quiet" in args) is quiet
 
 
 @pytest.mark.parametrize("kind", ["explicit", "env", "lock"])
