@@ -135,10 +135,14 @@ def _download_to_or_read_from_cache(
     logger.debug(f"Requesting {url}")
     res = requests.get(url, headers=request_headers)
     # The mapping host can briefly run out of connections. Only the lock holder
-    # retries. Leave server-specified retry intervals to the caller.
+    # retries. Don't hold up the other callers for a long Retry-After.
     for delay in (1, 2):
-        if res.status_code != 503 or "Retry-After" in res.headers:
+        if res.status_code != 503:
             break
+        retry_after = res.headers.get("Retry-After", "0")
+        if retry_after not in ("0", "1", "2"):
+            break
+        delay = max(delay, int(retry_after))
         logger.debug("Mapping download returned HTTP 503, retrying in %s s", delay)
         time.sleep(delay)
         res = requests.get(url, headers=request_headers)

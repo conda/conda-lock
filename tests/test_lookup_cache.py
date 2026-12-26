@@ -167,11 +167,16 @@ def test_clear_old_files_from_cache_invalid_directory(tmp_path):
         clear_old_files_from_cache(Path(invalid_cache_dir), max_age_seconds=10)
 
 
-def test_retry_mapping_download_preserves_etag(tmp_path):
+@pytest.mark.parametrize(
+    ("headers", "delay"),
+    [({}, 1), ({"Retry-After": "0"}, 1), ({"Retry-After": "2"}, 2)],
+)
+def test_retry_mapping_download_preserves_etag(tmp_path, headers, delay):
     url = "https://example.com/mapping.json"
     initial = MagicMock(status_code=200, content=b"mapping", headers={"ETag": "v1"})
     unavailable = requests.Response()
     unavailable.status_code = 503
+    unavailable.headers.update(headers)
     unchanged = MagicMock(status_code=304)
     with (
         patch("requests.get", side_effect=[initial, unavailable, unchanged]) as get,
@@ -186,7 +191,7 @@ def test_retry_mapping_download_preserves_etag(tmp_path):
         )
 
     assert result == b"mapping"
-    sleep.assert_called_once_with(1)
+    sleep.assert_called_once_with(delay)
     assert get.call_count == 3
     for attempt in get.call_args_list[1:]:
         assert attempt.kwargs["headers"]["If-None-Match"] == "v1"
