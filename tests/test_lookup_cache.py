@@ -2,7 +2,6 @@ import multiprocessing
 import os
 import platform
 import queue
-import random
 import sys
 import threading
 import time
@@ -54,6 +53,7 @@ def _concurrent_download_worker(
     worker_names_calling_requests_get,
     request_count,
     current_worker_func,
+    contention,
 ):
     """Download the file in a worker and store the result in a queue."""
     from requests import get as original_get
@@ -62,12 +62,8 @@ def _concurrent_download_worker(
         request_url = args[0] if args else kwargs.get("url")
         # Only mock the expected URL used by this worker; delegate all other URLs
         if request_url == url:
-            # Workers start after 0-100 ms jitter
-            # Timeout occurs after 5 seconds
-            # Sleep of 9 should ensure all workers not grabbing the lock
-            # will actually time out. Sometimes it takes a while for subprocesses
-            # to start, so we offer a generous buffer on top of the 5 seconds.
-            time.sleep(9)
+            # Keep the lock until every other worker has timed out once.
+            contention.wait()
             response = MagicMock()
             response.content = b"content"
             response.status_code = 200
@@ -81,9 +77,7 @@ def _concurrent_download_worker(
     def mock_warning(msg, *args, **kwargs):
         if "Failed to acquire lock" in msg:
             worker_names_emitting_lock_warnings.put(current_worker_func().name)
-
-    # Randomize which worker calls cached_download_file first
-    time.sleep(random.uniform(0, 0.1))
+            contention.wait()
 
     with (
         patch("conda_lock.lookup_cache.requests.get", side_effect=mock_get),
@@ -383,7 +377,7 @@ def test_download_mapping_file(tmp_path):
 def test_concurrent_cached_download_file(
     tmp_path: Path, concurrency_method: Literal["multiprocessing", "multithreading"]
 ):
-    """Test concurrent access to cached_download_file with 5 processes/threads."""
+    """Test concurrent access to cached_download_file from processes or threads."""
     url = f"https://example.com/test-{concurrency_method}.json"
 
     # Simple counter object for threading
@@ -425,6 +419,11 @@ def test_concurrent_cached_download_file(
     with manager_context:
         # Create and start the workers
         num_workers = determine_number_of_workers_in_concurrent_test(concurrency_method)
+        contention = (
+            multiprocessing.Barrier(num_workers, timeout=90)
+            if concurrency_method == "multiprocessing"
+            else threading.Barrier(num_workers, timeout=90)
+        )
         worker_names = [f"{worker_name_prefix}-{i}" for i in range(num_workers)]
         workers = [
             Worker(
@@ -437,6 +436,7 @@ def test_concurrent_cached_download_file(
                     worker_names_calling_requests_get,
                     request_count,
                     current_worker_func,
+                    contention,
                 ),
                 name=worker_name,
             )
