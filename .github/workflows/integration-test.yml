@@ -55,9 +55,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: install conda-lock
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           pip install pipx
           pipx install -e .
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
       - name: run-test
         run: |
           conda-lock --log-level=DEBUG --micromamba -f tests/gdal/environment.yml -p $CONDA_PLATFORM
@@ -149,9 +153,13 @@ jobs:
           auto-activate-base: true
           python-version: ${{ matrix.python-version }}
       - name: install conda-lock
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           pip install pipx
           pipx install -e .
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
       - name: Download lockfiles
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
