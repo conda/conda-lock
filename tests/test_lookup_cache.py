@@ -173,6 +173,56 @@ def test_clear_old_files_from_cache_invalid_directory(tmp_path):
         clear_old_files_from_cache(Path(invalid_cache_dir), max_age_seconds=10)
 
 
+def test_retry_mapping_download_preserves_etag(tmp_path):
+    url = "https://example.com/mapping.json"
+    initial = MagicMock(status_code=200, content=b"mapping", headers={"ETag": "v1"})
+    unavailable = requests.Response()
+    unavailable.status_code = 503
+    unchanged = MagicMock(status_code=304)
+    with (
+        patch("requests.get", side_effect=[initial, unavailable, unchanged]) as get,
+        patch("time.sleep") as sleep,
+    ):
+        cached_download_file(url, cache_root=tmp_path, cache_subdir_name="mapping")
+        result = cached_download_file(
+            url,
+            cache_root=tmp_path,
+            cache_subdir_name="mapping",
+            dont_check_if_newer_than_seconds=0,
+        )
+
+    assert result == b"mapping"
+    sleep.assert_called_once_with(1)
+    assert get.call_count == 3
+    for attempt in get.call_args_list[1:]:
+        assert attempt.kwargs["headers"]["If-None-Match"] == "v1"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "attempts"),
+    [(503, {}, 3), (503, {"Retry-After": "60"}, 1), (404, {}, 1)],
+)
+def test_mapping_download_errors(tmp_path, status, headers, attempts):
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update(headers)
+    with (
+        patch("requests.get", return_value=response) as get,
+        patch("time.sleep") as sleep,
+        pytest.raises(requests.HTTPError) as error,
+    ):
+        cached_download_file(
+            "https://example.com/mapping.json",
+            cache_root=tmp_path,
+            cache_subdir_name="mapping",
+        )
+
+    assert error.value.response is response
+    assert get.call_count == attempts
+    assert sleep.call_count == attempts - 1
+    assert not list(tmp_path.rglob("*.json"))
+
+
 def test_cached_download_file(tmp_path):
     """Simulate an interaction with a remote server to test the cache.
 

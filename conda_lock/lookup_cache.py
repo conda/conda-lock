@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import re
+import time
 
 from datetime import datetime
 from pathlib import Path
@@ -133,6 +134,15 @@ def _download_to_or_read_from_cache(
     # Download the file and cache the result.
     logger.debug(f"Requesting {url}")
     res = requests.get(url, headers=request_headers)
+    # The mapping host can briefly run out of connections. Only the lock holder
+    # retries. Leave server-specified retry intervals to the caller.
+    for delay in (1, 2):
+        if res.status_code != 503 or "Retry-After" in res.headers:
+            break
+        logger.debug("Mapping download returned HTTP 503, retrying in %s s", delay)
+        time.sleep(delay)
+        res = requests.get(url, headers=request_headers)
+
     if res.status_code == 304:
         logger.debug(f"{url} has not changed since last download, using {destination}")
     else:
