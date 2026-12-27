@@ -67,9 +67,14 @@ def _determine_conda_executable(
 ) -> Iterator[PathLike | None]:
     if conda_executable:
         name = os.fspath(conda_executable)
-        if not _is_bare_command_name(name) and pathlib.Path(conda_executable).is_file():
-            yield conda_executable
-        yield shutil.which(name)
+        if _is_bare_command_name(name):
+            yield shutil.which(name)
+            if pathlib.Path(conda_executable).exists():
+                yield conda_executable
+        else:
+            if pathlib.Path(conda_executable).exists():
+                yield conda_executable
+            yield shutil.which(name)
 
     yield _ensureconda(mamba=mamba, micromamba=micromamba, conda=True, conda_exe=True)
 
@@ -129,9 +134,10 @@ def describe_executable(conda: PathLike) -> CondaExecutable:
     same output. A program that it cannot recognize is treated as conda, with
     a warning.
 
-    Each file is run once per process. The version is None if ``--version``
-    fails or prints no version. Raise FileNotFoundError if the file does not
-    exist, and PermissionError if it is not executable.
+    Results are cached by absolute path for the life of the process. The
+    version is None if ``--version`` fails or prints no version. Raise
+    FileNotFoundError if the path does not exist or is a directory, and
+    PermissionError if it is not executable.
     """
     return _identify(_absolute_path(conda))
 

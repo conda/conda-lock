@@ -248,6 +248,9 @@ def test_bare_name_does_not_probe_working_directory(
     cwd_trap.chmod(0o755)
 
     monkeypatch.chdir(cwd_dir)
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     with pytest.raises(FileNotFoundError):
         describe_executable("my-solver")
@@ -255,8 +258,16 @@ def test_bare_name_does_not_probe_working_directory(
 
     path_conda = fake_executable("conda", "conda 24.11.3")
     monkeypatch.setenv("PATH", str(path_conda.parent))
+    # Same-named file in cwd is still rejected rather than executed or silently
+    # ignored in favor of another solver, matching main.
+    with pytest.raises(FileNotFoundError):
+        determine_conda_executable("my-solver", mamba=False, micromamba=False)
+    assert not marker.exists()
+    # A bare name absent from both PATH and cwd still falls through to discovery.
     assert (
-        Path(determine_conda_executable("my-solver", mamba=False, micromamba=False))
+        Path(
+            determine_conda_executable("missing-solver", mamba=False, micromamba=False)
+        )
         == path_conda
     )
     assert not marker.exists()
@@ -267,6 +278,55 @@ def test_bare_name_does_not_probe_working_directory(
     assert Path(selected) == path_solver
     assert describe_executable(selected).flavor == "micromamba"
     assert not marker.exists()
+
+
+def test_explicit_directory_does_not_fall_back_to_discovery(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    from conda_lock.conda_lock import main
+
+    fallback_conda = fake_executable("conda", "conda 24.11.3")
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("PATH", str(fallback_conda.parent))
+
+    project_dir = tmp_path / "project"
+    subdir = project_dir / "dir-solver"
+    subdir.mkdir(parents=True)
+    env_yml = project_dir / "environment.yml"
+    env_yml.write_text("channels:\n  - conda-forge\ndependencies:\n  - tzdata\n")
+    lockfile = project_dir / "conda-lock.yml"
+    monkeypatch.chdir(project_dir)
+
+    for directory_arg in [
+        "dir-solver",
+        os.curdir,
+        os.path.join(os.curdir, "dir-solver"),
+        str(subdir),
+    ]:
+        with pytest.raises(FileNotFoundError):
+            determine_conda_executable(directory_arg, mamba=False, micromamba=False)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "lock",
+            "-f",
+            str(env_yml),
+            "--conda",
+            str(subdir),
+            "--lockfile",
+            str(lockfile),
+        ],
+    )
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
+    assert not lockfile.exists()
 
 
 @pytest.mark.skipif(
