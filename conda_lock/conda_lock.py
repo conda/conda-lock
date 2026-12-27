@@ -232,7 +232,10 @@ def do_conda_install(
         return
 
     with temporary_file_with_contents("\n".join(pip_requirements)) as requirements_path:
-        _conda(["run"], ["pip", "install", "--no-deps", "-r", str(requirements_path)])
+        # A bare pip can resolve to another environment when this one lacks pip.
+        # Isolated mode also excludes user site-packages and PYTHONPATH.
+        pip = ["python", "-I", "-m", "pip"]
+        _conda(["run"], [*pip, "install", "--no-deps", "-r", str(requirements_path)])
 
 
 def fn_to_dist_name(fn: str) -> str:

@@ -45,6 +45,7 @@ from conda_lock.conda_lock import (
     create_lockfile_from_spec,
     default_virtual_package_repodata,
     determine_conda_executable,
+    do_conda_install,
     do_render,
     extract_input_hash,
     install,
@@ -2429,6 +2430,23 @@ def test_install(
             package=package,
             prefix=str(prefix),
         ), f"Package {package} does not exist in {prefix} environment"
+
+
+@pytest.mark.parametrize("target", ["name", "prefix"])
+def test_install_pip_uses_environment_python(tmp_path: Path, target: str) -> None:
+    lockfile = tmp_path / "explicit.txt"
+    lockfile.write_text("@EXPLICIT\n# pip example==1.0\n")
+    prefix = str(tmp_path / "env") if target == "prefix" else None
+    name = "test" if target == "name" else None
+    with mock.patch("conda_lock.conda_lock._invoke_conda") as invoke:
+        do_conda_install("conda", prefix, name, lockfile, copy=False)
+
+    create, run = invoke.call_args_list
+    assert create.args[3][0] == "create"
+    assert run.args[:4] == ("conda", prefix, name, ["run"])
+    assert run.args[4][:4] == ["python", "-I", "-m", "pip"]
+    assert run.args[4][4:-1] == ["install", "--no-deps", "-r"]
+    assert run.kwargs["check_call"]
 
 
 @pytest.fixture
