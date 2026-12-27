@@ -9,7 +9,7 @@ import time
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from multiprocessing.managers import SyncManager
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue as mp_Queue
@@ -25,9 +25,13 @@ from urllib3.util.retry import Retry
 
 from conda_lock.lookup import DEFAULT_MAPPING_URL
 from conda_lock.lookup_cache import (
+    REQUEST_TIMEOUT_SECONDS,
     cached_download_file,
     clear_old_files_from_cache,
     uncached_download_file,
+)
+from conda_lock.lookup_cache import (
+    logger as lookup_cache_logger,
 )
 
 
@@ -50,19 +54,17 @@ def determine_number_of_workers_in_concurrent_test(
         raise ValueError(f"Invalid concurrency method: {concurrency_method}")
 
 
-def _concurrent_download_worker(
-    url,
-    cache_root,
-    result_queue,
-    worker_names_emitting_lock_warnings,
-    worker_names_calling_requests_get,
-    request_count,
-    current_worker_func,
-):
-    """Download the file in a worker and store the result in a queue."""
-    from requests import get as original_get
+@contextmanager
+def _concurrent_download_patches(
+    url: str,
+    worker_names_emitting_lock_warnings: mp_Queue[str] | queue.Queue[str],
+    worker_names_calling_requests_get: mp_Queue[str] | queue.Queue[str],
+    request_count: Any,
+    current_worker_func: Callable[[], BaseProcess] | Callable[[], threading.Thread],
+) -> Generator[None]:
+    original_session_get = requests.Session.get
 
-    def mock_get(*args, **kwargs):
+    def mock_get(self: requests.Session, *args: Any, **kwargs: Any) -> Any:
         request_url = args[0] if args else kwargs.get("url")
         # Only mock the expected URL used by this worker; delegate all other URLs
         if request_url == url:
@@ -80,19 +82,45 @@ def _concurrent_download_worker(
             request_count.value += 1
             return response
         else:
-            return original_get(*args, **kwargs)
+            return original_session_get(self, *args, **kwargs)
 
-    def mock_warning(msg, *args, **kwargs):
+    def mock_warning(msg: str, *args: Any, **kwargs: Any) -> None:
         if "Failed to acquire lock" in msg:
             worker_names_emitting_lock_warnings.put(current_worker_func().name)
 
+    with (
+        patch.object(requests.Session, "get", autospec=True, side_effect=mock_get),
+        patch("conda_lock.lookup_cache.logger.warning", side_effect=mock_warning),
+    ):
+        yield
+
+
+def _concurrent_download_worker(
+    url,
+    cache_root,
+    result_queue,
+    worker_names_emitting_lock_warnings,
+    worker_names_calling_requests_get,
+    request_count,
+    current_worker_func,
+    patch_in_worker,
+):
+    """Download the file in a worker and store the result in a queue."""
     # Randomize which worker calls cached_download_file first
     time.sleep(random.uniform(0, 0.1))
 
-    with (
-        patch("requests.Session.get", side_effect=mock_get),
-        patch("conda_lock.lookup_cache.logger.warning", side_effect=mock_warning),
-    ):
+    patch_context = (
+        _concurrent_download_patches(
+            url,
+            worker_names_emitting_lock_warnings,
+            worker_names_calling_requests_get,
+            request_count,
+            current_worker_func,
+        )
+        if patch_in_worker
+        else nullcontext()
+    )
+    with patch_context:
         result = cached_download_file(
             url, cache_subdir_name="test_cache", cache_root=cache_root
         )
@@ -124,7 +152,9 @@ def test_download_file_uncached(tmp_path, use_caching_function):
 
         assert result == b"test content"
         mock_get.assert_called_once_with(
-            "https://example.com/test", headers={"User-Agent": "conda-lock"}
+            "https://example.com/test",
+            headers={"User-Agent": "conda-lock"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         mock_response.raise_for_status.assert_called_once()
 
@@ -368,7 +398,8 @@ def _queued_http_server(
     thread.start()
     try:
         host, port = server.server_address[:2]
-        yield f"http://{host}:{port}/mapping.json", received_headers
+        with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            yield f"http://{host}:{port}/mapping.json", received_headers
     finally:
         server.shutdown()
         server.server_close()
@@ -448,6 +479,53 @@ def test_download_error_retry_limits(
     assert not list(tmp_path.rglob("*.json"))
 
 
+def test_retries_read_timeout_before_succeeding(tmp_path: Path) -> None:
+    attempts = 0
+    release_stalled_handler = threading.Event()
+
+    class StallingHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                release_stalled_handler.wait(timeout=1.0)
+                return
+            body = b"mapping"
+            self.send_response(200)
+            self.send_header("ETag", "v1")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StallingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address[:2]
+        url = f"http://{host}:{port}/mapping.json"
+        with (
+            patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}),
+            patch("conda_lock.lookup_cache.REQUEST_TIMEOUT_SECONDS", (1.0, 0.05)),
+            patch.object(Retry, "sleep") as mock_sleep,
+        ):
+            result = cached_download_file(
+                url, cache_root=tmp_path, cache_subdir_name="mapping"
+            )
+    finally:
+        release_stalled_handler.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert result == b"mapping"
+    assert attempts == 2
+    assert mock_sleep.call_count == 1
+
+
 @pytest.mark.parametrize("concurrency_method", ["multiprocessing", "multithreading"])
 def test_concurrent_cached_download_file(
     tmp_path: Path, concurrency_method: Literal["multiprocessing", "multithreading"]
@@ -491,6 +569,10 @@ def test_concurrent_cached_download_file(
     else:
         raise ValueError(f"Invalid concurrency method: {concurrency_method}")
 
+    original_session_get = requests.Session.get
+    original_logger_warning = lookup_cache_logger.warning
+    patch_in_worker = concurrency_method == "multiprocessing"
+
     with manager_context:
         # Create and start the workers
         num_workers = determine_number_of_workers_in_concurrent_test(concurrency_method)
@@ -506,15 +588,31 @@ def test_concurrent_cached_download_file(
                     worker_names_calling_requests_get,
                     request_count,
                     current_worker_func,
+                    patch_in_worker,
                 ),
                 name=worker_name,
             )
             for worker_name in worker_names
         ]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join()
+        parent_patch_context = (
+            nullcontext()
+            if patch_in_worker
+            else _concurrent_download_patches(
+                url,
+                worker_names_emitting_lock_warnings,
+                worker_names_calling_requests_get,
+                request_count,
+                current_worker_func,
+            )
+        )
+        with parent_patch_context:
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+
+        assert requests.Session.get is original_session_get
+        assert lookup_cache_logger.warning == original_logger_warning
 
         # Collect results from the queue
         assert results.qsize() == len(workers)

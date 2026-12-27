@@ -31,6 +31,9 @@ a negative age.
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 """Transient HTTP status codes retried when downloading lookup files."""
 
+REQUEST_TIMEOUT_SECONDS = (10, 60)
+"""Connect and read timeouts (in seconds) for lookup file requests."""
+
 
 def _get_with_retries(url: str, *, headers: dict[str, str]) -> requests.Response:
     retry = Retry(
@@ -44,7 +47,7 @@ def _get_with_retries(url: str, *, headers: dict[str, str]) -> requests.Response
     with requests.Session() as session:
         session.mount("https://", adapter)
         session.mount("http://", adapter)
-        return session.get(url, headers=headers)
+        return session.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
 
 
 def uncached_download_file(url: str) -> bytes:
