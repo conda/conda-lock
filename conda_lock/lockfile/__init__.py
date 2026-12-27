@@ -1,19 +1,22 @@
 import pathlib
 
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
+from itertools import chain
 from textwrap import dedent
 
 import yaml
 
+from packaging.utils import canonicalize_name
+
 from conda_lock.lockfile.v1.models import Lockfile as LockfileV1
+from conda_lock.lockfile.v1.models import LockKey
 from conda_lock.lockfile.v2prelim.models import (
     LockedDependency,
     Lockfile,
     MetadataOption,
     lockfile_v1_to_v2,
 )
-from conda_lock.lookup import conda_name_to_pypi_name
 from conda_lock.models.lock_spec import Dependency
 
 
@@ -25,144 +28,56 @@ class UnknownLockfileVersion(ValueError):
     pass
 
 
-def _seperator_munge_get(
-    d: Mapping[str, list[LockedDependency] | LockedDependency], key: str
-) -> list[LockedDependency] | LockedDependency:
-    # since separators are not consistent across managers (or even within) we need to do some double attempts here
+def _get_conda_package(
+    planned: Mapping[str, LockedDependency], name: str
+) -> LockedDependency:
+    # Conda names can use either kind of separator.
     try:
-        return d[key]
+        return planned[name]
     except KeyError:
         try:
-            return d[key.replace("-", "_")]
+            return planned[name.replace("-", "_")]
         except KeyError:
-            return d[key.replace("_", "-")]
-
-
-def _truncate_main_category(
-    planned: Mapping[str, list[LockedDependency] | LockedDependency],
-) -> None:
-    """
-    Given the package dependencies with their respective categories
-    for any package that is in the main category, remove all other associated categories
-    """
-    # Packages in the main category are always installed
-    # so other categories are not necessary
-    for targets in planned.values():
-        if not isinstance(targets, list):
-            targets = [targets]
-        for target in targets:
-            if "main" in target.categories:
-                target.categories = {"main"}
+            return planned[name.replace("_", "-")]
 
 
 def apply_categories(
     *,
     requested: dict[str, Dependency],
-    planned: Mapping[str, list[LockedDependency] | LockedDependency],
-    categories: Sequence[str] = ("main", "dev"),
-    convert_to_pip_names: bool = False,
-    mapping_url: str,
+    conda_planned: Mapping[str, LockedDependency],
+    pip_planned: Mapping[str, LockedDependency] | None = None,
+    conda_providers: Mapping[str, LockedDependency] | None = None,
 ) -> None:
-    """map each package onto the root request the with the highest-priority category"""
+    """Propagate each requested category through the solved package graph."""
+    pip_planned = pip_planned or {}
+    # A package selected by the pip solve supersedes its Conda provider.
+    pip_targets = {**(conda_providers or {}), **pip_planned}
+    categories_by_package: defaultdict[LockKey, set[str]] = defaultdict(set)
 
-    # requested is a dictionary of packages that were requested (keys are the package
-    # names requested). These can either be pip package names or conda package names
-    # if pip package names, convert_to_pip_names will be True
-    #
-    # planned is the set of packages that are planned to be installed. The key is
-    # again the name of the package. The names of the packages in planned and
-    # requested are consistent (ie: all "pip" names or all "conda" names)
-    #
-    # convert_to_pip_names indicates that the names in requested and planned are
-    # pip names and that, if a conda name is encountered, it should be converted to
-    # a pip name
-
-    # walk dependency tree to assemble all transitive dependencies by request
-    dependents: dict[str, set[str]] = {}
-    by_category = defaultdict(list)
-
-    def extract_planned_items(
-        planned_items: list[LockedDependency] | LockedDependency,
-    ) -> list[LockedDependency]:
-        if not isinstance(planned_items, list):
-            return [planned_items]
-
-        return [
-            item
-            for item in planned_items
-            if dep_name(manager=item.manager, dep=item.name, mapping_url=mapping_url)
-            not in deps
-        ]
-
-    def dep_name(*, manager: str, dep: str, mapping_url: str) -> str:
-        # If we operate on lists of pip names and this is a conda dependency, we
-        # convert the name to a pip name.
-        if convert_to_pip_names and manager == "conda":
-            return conda_name_to_pypi_name(dep, mapping_url=mapping_url)
-        return dep
-
-    for name, request in requested.items():
-        todo: list[str] = list()
-        deps: set[str] = set()
-        item = name
-
-        # Loop around all the transitive dependencies of name
-        while True:
-            # Get all the LockedDependency that correspond to this requested item.
-            # Note that there may be multiple of them because, if, for example,
-            # the user requests `dask` as a pip package, it may map to `dask` and
-            # `dask-core` as packages that are planned to be installed.
-            planned_items = extract_planned_items(_seperator_munge_get(planned, item))
-
-            if item != name:
-                # Add item to deps *after* extracting dependencies otherwise we do not
-                # properly mark all transitive dependencies as part of the same
-                # category.
-                deps.add(item)
-
-            for planned_item in planned_items:
-                todo.extend(
-                    dep_name(
-                        manager=planned_item.manager, dep=dep, mapping_url=mapping_url
-                    )
-                    for dep in planned_item.dependencies
-                    # exclude virtual packages
-                    if not (dep in deps or dep.startswith("__"))
-                )
-            if todo:
-                item = todo.pop(0)
+    for request in requested.values():
+        seen: set[LockKey] = set()
+        pending = [(request.manager, request.name)]
+        while pending:
+            manager, name = pending.pop()
+            if manager == "conda":
+                package = _get_conda_package(conda_planned, name)
             else:
-                break
+                package = pip_targets[canonicalize_name(name)]
+            key = package.key()
+            if key in seen:
+                continue
+            seen.add(key)
+            categories_by_package[key].add(request.category)
+            pending.extend(
+                (package.manager, dep)
+                for dep in package.dependencies
+                if not dep.startswith("__")
+            )
 
-        dependents[name] = deps
-
-        by_category[request.category].append(request.name)
-
-    # now, map each package to every root request that requires it
-    categories = [*categories, *(k for k in by_category if k not in categories)]
-    root_requests: defaultdict[str, list[str]] = defaultdict(list)
-    for category in categories:
-        for root in by_category.get(category, []):
-            for transitive_dep in dependents[root]:
-                root_requests[transitive_dep].append(root)
-    # include root requests themselves
-    for name in requested:
-        root_requests[name].append(name)
-
-    for dep, roots in root_requests.items():
-        # try a conda target first
-        targets = _seperator_munge_get(planned, dep)
-        if not isinstance(targets, list):
-            targets = [targets]
-
-        for root in roots:
-            source = requested[root]
-            for target in targets:
-                target.categories.add(source.category)
-
-    # For any dep that is part of the 'main' category
-    # we should remove all other categories
-    _truncate_main_category(planned)
+    for package in chain(conda_planned.values(), pip_planned.values()):
+        package.categories.update(categories_by_package.get(package.key(), ()))
+        if "main" in package.categories:
+            package.categories = {"main"}
 
 
 def parse_conda_lock_file(path: pathlib.Path) -> Lockfile:

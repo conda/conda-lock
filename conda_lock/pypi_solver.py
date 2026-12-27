@@ -556,7 +556,7 @@ def solve_pypi(
     installed: list[PoetryPackage] = []
     locked: list[PoetryPackage] = []
 
-    python_packages = dict()
+    conda_providers: dict[str, LockedDependency] = {}
     locked_dep: LockedDependency
     for locked_dep in conda_locked.values():
         if locked_dep.name.startswith("__"):
@@ -573,12 +573,12 @@ def solve_pypi(
         # Prefer the Python package when its name collides with the Conda package
         # for the underlying library, e.g. python-xxhash (pypi: xxhash) over xxhash
         # (pypi: no equivalent)
-        if pypi_name not in python_packages or pypi_name != locked_dep.name:
-            python_packages[pypi_name] = locked_dep.version
+        if pypi_name not in conda_providers or pypi_name != locked_dep.name:
+            conda_providers[pypi_name] = locked_dep
     # treat conda packages as both locked and installed
-    for name, version in python_packages.items():
+    for name, dep in conda_providers.items():
         for repo in (locked, installed):
-            repo.append(PoetryPackage(name=name, version=version))
+            repo.append(PoetryPackage(name=name, version=dep.version))
     # treat pip packages as locked only
     for spec in pip_locked.values():
         locked.append(get_package(spec))
@@ -623,34 +623,15 @@ def solve_pypi(
         lock_spec_hashes=lock_spec_hashes,
     )
 
-    # use PyPI names of conda packages to walking the dependency tree and propagate
-    # categories from explicit to transitive dependencies
-    planned = {
-        **{dep.name: [dep] for dep in requirements},
-    }
-
-    # We add the conda packages here -- note that for a given pip package, we
-    # may have multiple conda packages that map to it. One example is the `dask`
-    # pip package; on the Conda side, there are two packages `dask` and `dask-core`
-    # that map to it.
-    # We use the pip names for the packages for everything so that planned
-    # is essentially a dictionary of:
-    #  - pip package name -> list of LockedDependency that are needed for this package
-    for conda_name, locked_dep in conda_locked.items():
-        pypi_name = conda_name_to_pypi_name(conda_name, mapping_url=mapping_url)
-        if pypi_name in planned:
-            planned[pypi_name].append(locked_dep)
-        else:
-            planned[pypi_name] = [locked_dep]
-
+    pip_planned = {dep.name: dep for dep in requirements}
     apply_categories(
         requested=pip_specs,
-        planned=planned,
-        convert_to_pip_names=True,
-        mapping_url=mapping_url,
+        conda_planned=conda_locked,
+        pip_planned=pip_planned,
+        conda_providers=conda_providers,
     )
 
-    return {dep.name: dep for dep in requirements}
+    return pip_planned
 
 
 def _prepare_repositories_pool(

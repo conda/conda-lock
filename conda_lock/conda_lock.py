@@ -796,7 +796,6 @@ def _solve_for_arch(
             update=update_spec.update,
             platform=platform,
             channels=channels,
-            mapping_url=mapping_url,
         )
 
     if requested_deps_by_name["pip"]:
