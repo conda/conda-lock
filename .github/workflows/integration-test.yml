@@ -56,8 +56,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: install conda-lock
         run: |
-          pip install pipx
-          pipx install -e .
+          pip install -e .
+          pip check
       - name: run-test
         run: |
           conda-lock --log-level=DEBUG --micromamba -f tests/gdal/environment.yml -p $CONDA_PLATFORM
@@ -146,12 +146,16 @@ jobs:
       - uses: conda-incubator/setup-miniconda@fc2d68f6413eb2d87b895e92f8584b5b94a10167 # v3.3.0
         with:
           run-post: "false" # No conda package cache is saved on these disposable runners.
-          auto-activate-base: true
+          activate-environment: ""
+          auto-activate: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
           python-version: ${{ matrix.python-version }}
       - name: install conda-lock
         run: |
-          pip install pipx
-          pipx install -e .
+          pip install -e .
+          pip check
       - name: Download lockfiles
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -227,22 +231,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Set up Conda
-        uses: conda-incubator/setup-miniconda@fc2d68f6413eb2d87b895e92f8584b5b94a10167 # v3.3.0
+      - name: Set up Conda environment
+        uses: mamba-org/setup-micromamba@add3a49764cedee8ee24e82dfde87f5bc2914462 # v2.0.7
         with:
-          run-post: "false" # No conda package cache is saved on these disposable runners.
-          auto-activate-base: true
-          python-version: 3.14
+          environment-file: environments/conda-lock.yml
+          environment-name: conda-lock-dev
+          init-shell: bash
+          cache-environment: true
+          create-args: >-
+            --category=main --category=dev
       - name: install conda-lock
         shell: bash -leo pipefail {0}
         run: |
-          conda install conda pip setuptools editables hatchling hatch-vcs conda-lock --yes
-          conda uninstall conda-lock --force --yes
-          conda_specs=$(python .github/scripts/conda_dependency_specs.py)
-          printf 'Conda dependency specs:\n%s\n' "$conda_specs"
-          mapfile -t conda_spec_args <<< "$conda_specs"
-          conda install --yes "${conda_spec_args[@]}"
-          pip install --no-deps --no-build-isolation -e .
+          pip install --no-deps -e .
           pip check
       - name: run-test
         shell: bash -leo pipefail {0}
