@@ -33,3 +33,9 @@ Of course, we use conda-lock to manage our development environment.
    ```shell
    pre-commit install
    ```
+
+## Pull requests
+
+Review time is limited. If you are new to the project, please keep to one open
+pull request at a time, and for larger changes consider opening an issue first.
+In the description, tell us how you tested the change.
