@@ -9,6 +9,8 @@ import requests
 
 from filelock import FileLock, Timeout
 from platformdirs import user_cache_path
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
 logger = logging.getLogger(__name__)
@@ -26,10 +28,28 @@ We tolerate a small amount of timestamp inaccuracy that might lead to files havi
 a negative age.
 """
 
+RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+"""Transient HTTP status codes retried when downloading lookup files."""
+
+
+def _get_with_retries(url: str, *, headers: dict[str, str]) -> requests.Response:
+    retry = Retry(
+        total=5,
+        backoff_factor=0.5,
+        status_forcelist=RETRYABLE_STATUS_CODES,
+        allowed_methods=frozenset({"GET"}),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    with requests.Session() as session:
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        return session.get(url, headers=headers)
+
 
 def uncached_download_file(url: str) -> bytes:
     """The simple equivalent to cached_download_file."""
-    res = requests.get(url, headers={"User-Agent": "conda-lock"})
+    res = _get_with_retries(url, headers={"User-Agent": "conda-lock"})
     res.raise_for_status()
     return res.content
 
@@ -132,7 +152,7 @@ def _download_to_or_read_from_cache(
         request_headers["If-None-Match"] = old_etag
     # Download the file and cache the result.
     logger.debug(f"Requesting {url}")
-    res = requests.get(url, headers=request_headers)
+    res = _get_with_retries(url, headers=request_headers)
     if res.status_code == 304:
         logger.debug(f"{url} has not changed since last download, using {destination}")
     else:

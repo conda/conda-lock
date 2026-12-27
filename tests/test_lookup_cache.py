@@ -7,8 +7,9 @@ import sys
 import threading
 import time
 
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from multiprocessing.managers import SyncManager
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue as mp_Queue
@@ -18,6 +19,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+
+from typing_extensions import override
+from urllib3.util.retry import Retry
 
 from conda_lock.lookup import DEFAULT_MAPPING_URL
 from conda_lock.lookup_cache import (
@@ -86,7 +90,7 @@ def _concurrent_download_worker(
     time.sleep(random.uniform(0, 0.1))
 
     with (
-        patch("conda_lock.lookup_cache.requests.get", side_effect=mock_get),
+        patch("requests.Session.get", side_effect=mock_get),
         patch("conda_lock.lookup_cache.logger.warning", side_effect=mock_warning),
     ):
         result = cached_download_file(
@@ -104,7 +108,7 @@ def mock_cache_dir(tmp_path):
 
 @pytest.mark.parametrize("use_caching_function", [True, False])
 def test_download_file_uncached(tmp_path, use_caching_function):
-    with patch("requests.get") as mock_get:
+    with patch("requests.Session.get") as mock_get:
         mock_response = MagicMock()
         mock_response.content = b"test content"
         mock_get.return_value = mock_response
@@ -185,7 +189,7 @@ def test_cached_download_file(tmp_path):
     * Retrieve the file again immediately (should be cached without sending a request)
     """
     url = "https://example.com/test.json"
-    with patch("requests.get") as mock_get:
+    with patch("requests.Session.get") as mock_get:
         mock_response = MagicMock()
         mock_response.content = b"previous content"
         mock_response.status_code = 200
@@ -211,7 +215,7 @@ def test_cached_download_file(tmp_path):
 
     # Now we test HTTP 304 Not Modified
     # We trigger a request by setting dont_check_if_newer_than_seconds to 0
-    with patch("requests.get") as mock_get:
+    with patch("requests.Session.get") as mock_get:
         mock_response = MagicMock()
         mock_response.content = b"Should be ignored"
         mock_response.status_code = 304
@@ -233,7 +237,7 @@ def test_cached_download_file(tmp_path):
             )
 
     # Now we test HTTP 200 OK with a new ETag to simulate the remote file being updated
-    with patch("requests.get") as mock_get:
+    with patch("requests.Session.get") as mock_get:
         mock_response = MagicMock()
         mock_response.content = b"new content"
         mock_response.status_code = 200
@@ -251,7 +255,7 @@ def test_cached_download_file(tmp_path):
         assert mock_get.call_args[1]["headers"].get("If-None-Match") == "previous-etag"
 
     # Verify that we picked up the new content and sent the new ETag
-    with patch("requests.get") as mock_get:
+    with patch("requests.Session.get") as mock_get:
         mock_response = MagicMock()
         mock_response.content = b"Should be ignored"
         mock_response.status_code = 304
@@ -281,18 +285,20 @@ def test_cached_download_file(tmp_path):
 def test_download_mapping_file(tmp_path):
     """Verify that we can download the actual mapping file and that it is cached."""
     url = DEFAULT_MAPPING_URL
-    from requests import get as requests_get
+    original_session_get = requests.Session.get
 
     responses: list[requests.Response] = []
 
-    def wrapped_get(*args, **kwargs):
-        """Wrap requests.get to capture the response."""
-        response = requests_get(*args, **kwargs)
+    def wrapped_get(self, *args, **kwargs):
+        """Wrap Session.get to capture the response."""
+        response = original_session_get(self, *args, **kwargs)
         responses.append(response)
         return response
 
     # Initial download and cache
-    with patch("requests.get", wraps=wrapped_get) as mock_get:
+    with patch.object(
+        requests.Session, "get", autospec=True, side_effect=wrapped_get
+    ) as mock_get:
         result = cached_download_file(
             url, cache_subdir_name="test_cache", cache_root=tmp_path
         )
@@ -304,7 +310,9 @@ def test_download_mapping_file(tmp_path):
         assert response.content == result
 
     # Verify that the file is retrieved from cache
-    with patch("requests.get", wraps=wrapped_get) as mock_get:
+    with patch.object(
+        requests.Session, "get", autospec=True, side_effect=wrapped_get
+    ) as mock_get:
         result2 = cached_download_file(
             url, cache_subdir_name="test_cache", cache_root=tmp_path
         )
@@ -312,7 +320,9 @@ def test_download_mapping_file(tmp_path):
         assert result == result2
 
     # Force cache refresh and verify ETag handling
-    with patch("requests.get", wraps=wrapped_get) as mock_get:
+    with patch.object(
+        requests.Session, "get", autospec=True, side_effect=wrapped_get
+    ) as mock_get:
         result3 = cached_download_file(
             url,
             cache_subdir_name="test_cache",
@@ -327,6 +337,115 @@ def test_download_mapping_file(tmp_path):
         assert response.status_code == 304
         assert len(response.content) == 0
         assert result == result2 == result3
+
+
+@contextmanager
+def _queued_http_server(
+    queued_responses: list[tuple[int, dict[str, str], bytes]],
+) -> Generator[tuple[str, list[dict[str, str]]]]:
+    received_headers: list[dict[str, str]] = []
+    remaining = list(queued_responses)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            received_headers.append(dict(self.headers))
+            status, headers, body = (
+                remaining.pop(0) if len(remaining) > 1 else remaining[0]
+            )
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address[:2]
+        yield f"http://{host}:{port}/mapping.json", received_headers
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("use_caching_function", [True, False])
+@pytest.mark.parametrize("transient_status", [429, 500, 502, 503, 504])
+def test_retries_transient_http_errors_before_succeeding(
+    tmp_path: Path, use_caching_function: bool, transient_status: int
+) -> None:
+    with (
+        _queued_http_server(
+            [
+                (transient_status, {}, b"transient error"),
+                (200, {"ETag": "v1"}, b"mapping"),
+            ]
+        ) as (url, received_headers),
+        patch.object(Retry, "sleep") as mock_sleep,
+    ):
+        if use_caching_function:
+            result = cached_download_file(
+                url, cache_root=tmp_path, cache_subdir_name="mapping"
+            )
+        else:
+            result = uncached_download_file(url)
+
+    assert result == b"mapping"
+    assert len(received_headers) == 2
+    assert mock_sleep.call_count == 1
+
+
+def test_retries_preserve_etag_on_cache_refresh(tmp_path: Path) -> None:
+    with (
+        _queued_http_server(
+            [
+                (200, {"ETag": "v1"}, b"mapping"),
+                (503, {}, b"Backend.max_conn reached"),
+                (304, {}, b""),
+            ]
+        ) as (url, received_headers),
+        patch.object(Retry, "sleep") as mock_sleep,
+    ):
+        cached_download_file(url, cache_root=tmp_path, cache_subdir_name="mapping")
+        result = cached_download_file(
+            url,
+            cache_root=tmp_path,
+            cache_subdir_name="mapping",
+            dont_check_if_newer_than_seconds=0,
+        )
+
+    assert result == b"mapping"
+    assert len(received_headers) == 3
+    assert mock_sleep.call_count == 1
+    assert received_headers[1].get("If-None-Match") == "v1"
+    assert received_headers[2].get("If-None-Match") == "v1"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_attempts"),
+    [(404, 1), (503, 6)],
+)
+def test_download_error_retry_limits(
+    tmp_path: Path, status: int, expected_attempts: int
+) -> None:
+    with (
+        _queued_http_server([(status, {}, b"error")]) as (url, received_headers),
+        patch.object(Retry, "sleep") as mock_sleep,
+        pytest.raises(requests.HTTPError) as exc_info,
+    ):
+        cached_download_file(url, cache_root=tmp_path, cache_subdir_name="mapping")
+
+    assert exc_info.value.response is not None
+    assert exc_info.value.response.status_code == status
+    assert len(received_headers) == expected_attempts
+    assert mock_sleep.call_count == expected_attempts - 1
+    assert not list(tmp_path.rglob("*.json"))
 
 
 @pytest.mark.parametrize("concurrency_method", ["multiprocessing", "multithreading"])
