@@ -38,9 +38,11 @@ REQUEST_TIMEOUT_SECONDS = (10, 60)
 def _get_with_retries(url: str, *, headers: dict[str, str]) -> requests.Response:
     retry = Retry(
         total=5,
+        other=0,
         backoff_factor=0.5,
         status_forcelist=RETRYABLE_STATUS_CODES,
         allowed_methods=frozenset({"GET"}),
+        respect_retry_after_header=False,
         raise_on_status=False,
     )
     adapter = HTTPAdapter(max_retries=retry)

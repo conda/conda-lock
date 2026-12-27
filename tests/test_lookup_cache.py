@@ -5,6 +5,7 @@ import os
 import platform
 import queue
 import random
+import socket
 import sys
 import threading
 import time
@@ -461,15 +462,28 @@ def test_retries_preserve_etag_on_cache_refresh(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "expected_attempts"),
-    [(404, 1), (503, 6)],
+    ("status", "headers", "expected_attempts", "expected_sleeps"),
+    [
+        (404, {}, 1, []),
+        (413, {"Retry-After": "7"}, 1, []),
+        (503, {}, 6, [1.0, 2.0, 4.0, 8.0]),
+        (503, {"Retry-After": "3600"}, 6, [1.0, 2.0, 4.0, 8.0]),
+        (429, {"Retry-After": "3600"}, 6, [1.0, 2.0, 4.0, 8.0]),
+    ],
 )
 def test_download_error_retry_limits(
-    tmp_path: Path, status: int, expected_attempts: int
+    tmp_path: Path,
+    status: int,
+    headers: dict[str, str],
+    expected_attempts: int,
+    expected_sleeps: list[float],
 ) -> None:
     with (
-        _queued_http_server([(status, {}, b"error")]) as (url, received_headers),
-        patch.object(Retry, "sleep") as mock_sleep,
+        _queued_http_server([(status, headers, b"error")]) as (
+            url,
+            received_headers,
+        ),
+        patch("urllib3.util.retry.time.sleep") as mock_time_sleep,
         pytest.raises(requests.HTTPError) as exc_info,
     ):
         cached_download_file(url, cache_root=tmp_path, cache_subdir_name="mapping")
@@ -477,7 +491,80 @@ def test_download_error_retry_limits(
     assert exc_info.value.response is not None
     assert exc_info.value.response.status_code == status
     assert len(received_headers) == expected_attempts
-    assert mock_sleep.call_count == expected_attempts - 1
+    assert [call.args[0] for call in mock_time_sleep.call_args_list] == expected_sleeps
+    assert not list(tmp_path.rglob("*.json"))
+
+
+@pytest.mark.parametrize("retry_after", ["0.5", "-1", "soon"])
+def test_retries_malformed_retry_after_header(tmp_path: Path, retry_after: str) -> None:
+    with (
+        _queued_http_server(
+            [
+                (503, {"Retry-After": retry_after}, b"Backend.max_conn reached"),
+                (200, {"ETag": "v1"}, b"mapping"),
+            ]
+        ) as (url, received_headers),
+        patch("urllib3.util.retry.time.sleep") as mock_time_sleep,
+    ):
+        result = cached_download_file(
+            url, cache_root=tmp_path, cache_subdir_name="mapping"
+        )
+
+    assert result == b"mapping"
+    assert len(received_headers) == 2
+    assert mock_time_sleep.call_count == 0
+
+
+def test_tls_error_fails_without_retrying(tmp_path: Path) -> None:
+    accepted_connections = 0
+    done = threading.Event()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        listener.settimeout(0.05)
+        host, port = listener.getsockname()[:2]
+
+        def serve_non_tls() -> None:
+            nonlocal accepted_connections
+            while not done.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    continue
+                accepted_connections += 1
+                with conn:
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(4096)
+                        conn.sendall(
+                            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+                        )
+                        while conn.recv(1024):
+                            pass
+                    except OSError:
+                        pass
+
+        thread = threading.Thread(target=serve_non_tls, daemon=True)
+        thread.start()
+        try:
+            url = f"https://{host}:{port}/mapping.json"
+            with (
+                patch.dict(
+                    os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+                ),
+                patch("urllib3.util.retry.time.sleep") as mock_time_sleep,
+                pytest.raises(requests.exceptions.SSLError),
+            ):
+                cached_download_file(
+                    url, cache_root=tmp_path, cache_subdir_name="mapping"
+                )
+        finally:
+            done.set()
+            thread.join(timeout=5)
+
+    assert accepted_connections == 1
+    assert mock_time_sleep.call_count == 0
     assert not list(tmp_path.rglob("*.json"))
 
 
@@ -489,15 +576,17 @@ def test_retries_read_timeout_before_succeeding(tmp_path: Path) -> None:
         def do_GET(self) -> None:
             nonlocal attempts
             attempts += 1
-            if attempts == 1:
-                release_stalled_handler.wait(timeout=1.0)
+            if attempts == 1 and release_stalled_handler.wait(timeout=1.0):
                 return
             body = b"mapping"
-            self.send_response(200)
-            self.send_header("ETag", "v1")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(200)
+                self.send_header("ETag", "v1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                return
 
         @override
         def log_message(self, format: str, *args: object) -> None:
