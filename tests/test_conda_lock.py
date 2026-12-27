@@ -13,6 +13,7 @@ import tempfile
 import typing
 import uuid
 
+from collections.abc import Callable
 from glob import glob
 from pathlib import Path
 from typing import (
@@ -34,6 +35,7 @@ from flaky import flaky
 from freezegun import freeze_time
 
 from conda_lock import __version__, pypi_solver
+from conda_lock import conda_lock as conda_lock_module
 from conda_lock.conda_lock import (
     DEFAULT_LOCKFILE_NAME,
     _add_auth_to_line,
@@ -45,6 +47,7 @@ from conda_lock.conda_lock import (
     create_lockfile_from_spec,
     default_virtual_package_repodata,
     determine_conda_executable,
+    do_conda_install,
     do_render,
     extract_input_hash,
     install,
@@ -2320,6 +2323,48 @@ def conda_supports_env(conda_exe: str):
     except subprocess.CalledProcessError:
         return False
     return True
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "command"),
+    [
+        ("conda", "conda 24.11.3", ["env", "create"]),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", ["env", "create"]),
+        ("micromamba", "2.10.0", ["create"]),
+        # micromamba under another name used to be run like conda.
+        ("mm", "2.10.0", ["create"]),
+    ],
+)
+def test_do_conda_install_runs_the_env_command_of_the_flavor(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str,
+    version_output: str,
+    command: list[str],
+) -> None:
+    executable = fake_executable(name, version_output)
+    commands = []
+    monkeypatch.setattr(
+        conda_lock_module,
+        "_invoke_conda",
+        lambda conda, prefix, name, command_args, **kwargs: commands.append(
+            command_args
+        ),
+    )
+    env_file = tmp_path / "environment.yml"
+    env_file.write_text("dependencies: []\n")
+
+    do_conda_install(
+        conda=executable,
+        prefix=str(tmp_path / "prefix"),
+        name=None,
+        file=env_file,
+        copy=False,
+    )
+
+    [arguments] = commands
+    assert arguments[: len(command) + 1] == [*command, "--quiet"]
 
 
 @pytest.mark.parametrize("kind", ["explicit", "env", "lock"])

@@ -1,14 +1,27 @@
+import logging
+import os
 import subprocess
 import sys
 import time
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO
 
 import pytest
 
+from ensureconda import CondaExecutable
+from packaging.version import Version
+
 from conda_lock import invoke_conda
-from conda_lock.invoke_conda import _invoke_conda
+from conda_lock.invoke_conda import (
+    _ensureconda,
+    _invoke_conda,
+    describe_executable,
+    determine_conda_executable,
+    is_mamba,
+    is_micromamba,
+)
 
 
 FAKE_CONDA = Path(__file__).parent / "test-invoke-conda" / "fake_conda.py"
@@ -89,3 +102,310 @@ def test_macos_zombie_process_group(
         assert exc_info.value is permission_error
     else:
         assert invoke_conda._signal_process_group(123, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "flavor", "version"),
+    [
+        ("conda", "conda 24.11.3", "conda", "24.11.3"),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", "mamba", "1.5.12"),
+        ("mamba", "2.9.0", "mamba", "2.9.0"),
+        ("micromamba", "2.10.0", "micromamba", "2.10.0"),
+        # Other names are recognized by what --version prints.
+        ("mm", "2.10.0", "micromamba", "2.10.0"),
+        ("micromamba-linux-64", "2.10.0", "micromamba", "2.10.0"),
+        ("py-solver", "mamba 1.5.12\nconda 24.11.3", "mamba", "1.5.12"),
+        ("conda-24", "conda 24.11.3", "conda", "24.11.3"),
+    ],
+)
+def test_describe_executable(
+    fake_executable: Callable[[str, str], Path],
+    name: str,
+    version_output: str,
+    flavor: str,
+    version: str,
+) -> None:
+    executable = fake_executable(name, version_output)
+    described = describe_executable(executable)
+    assert (described.path, described.flavor, described.version) == (
+        executable,
+        flavor,
+        Version(version),
+    )
+    assert is_micromamba(executable) == (flavor == "micromamba")
+    assert is_mamba(str(executable)) == (flavor == "mamba")
+
+
+def test_describe_executable_treats_an_unrecognized_program_as_conda(
+    fake_executable: Callable[[str, str], Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    executable = fake_executable("wrapper", "usage: wrapper [options]")
+    with caplog.at_level(logging.WARNING, logger="conda_lock.invoke_conda"):
+        assert describe_executable(executable) == CondaExecutable(
+            executable, "conda", None
+        )
+    assert f"Could not recognize {executable}; treating it as conda" in caplog.text
+
+
+def test_describe_executable_finds_a_bare_name_on_path(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = fake_executable("conda-lock-test-mm", "2.10.0")
+    monkeypatch.setenv("PATH", str(executable.parent), prepend=os.pathsep)
+    # ensureconda alone would look for the name in the working directory.
+    monkeypatch.chdir(tmp_path)
+    assert describe_executable("conda-lock-test-mm") == CondaExecutable(
+        executable, "micromamba", Version("2.10.0")
+    )
+
+
+def test_describe_executable_runs_the_program_once(
+    fake_executable: Callable[[str, str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = fake_executable("mm", "2.10.0")
+    real_identify = invoke_conda.identify
+    calls = []
+
+    def identify(path: str) -> CondaExecutable:
+        calls.append(path)
+        return real_identify(path)
+
+    monkeypatch.setattr(invoke_conda, "identify", identify)
+    assert is_micromamba(executable)
+    assert not is_mamba(executable)
+    assert describe_executable(str(executable)).version == Version("2.10.0")
+    # Another spelling of the same file.
+    monkeypatch.chdir(executable.parent)
+    relative = os.path.join(os.curdir, executable.name)
+    assert describe_executable(relative).version == Version("2.10.0")
+    assert calls == [str(executable)]
+
+
+def test_describe_executable_follows_the_working_directory(
+    fake_executable: Callable[[str, str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conda = fake_executable("solver", "conda 24.11.3")
+    micromamba = fake_executable("solver", "2.10.0")
+    relative = os.path.join(os.curdir, conda.name)
+
+    monkeypatch.chdir(conda.parent)
+    assert describe_executable(relative) == CondaExecutable(
+        conda, "conda", Version("24.11.3")
+    )
+    # The same spelling now names another file.
+    monkeypatch.chdir(micromamba.parent)
+    assert describe_executable(relative) == CondaExecutable(
+        micromamba, "micromamba", Version("2.10.0")
+    )
+
+
+def test_describe_executable_requires_a_program(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        describe_executable(tmp_path / "micromamba")
+    with pytest.raises(FileNotFoundError):
+        describe_executable(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["conda", "micromamba", "mm"])
+def test_determine_conda_executable_ignores_the_flavor_of_the_target(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    """ensure(..., probe_version=False) guesses flavor from the target/filename.
+
+    For example, a micromamba binary named ``conda`` is returned with flavor
+    ``"conda"``, so determine_conda_executable() must identify it via
+    describe_executable().
+    """
+    executable = fake_executable(name, "2.10.0")
+    monkeypatch.setattr(
+        invoke_conda,
+        "ensure",
+        lambda targets, **kwargs: CondaExecutable(executable, "conda", None),
+    )
+    selected = determine_conda_executable(None, mamba=False, micromamba=False)
+    assert selected == executable
+    assert is_micromamba(selected)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows command lookup searches the working directory by default",
+)
+def test_bare_name_does_not_probe_working_directory(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cwd_dir = tmp_path / "project"
+    cwd_dir.mkdir()
+    marker = tmp_path / "cwd_executed"
+    cwd_trap = cwd_dir / "my-solver"
+    cwd_trap.write_text(f'#!/bin/sh\n: > "{marker}"\necho 2.10.0\n')
+    cwd_trap.chmod(0o755)
+
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    with pytest.raises(FileNotFoundError):
+        describe_executable("my-solver")
+    assert not marker.exists()
+
+    path_conda = fake_executable("conda", "conda 24.11.3")
+    monkeypatch.setenv("PATH", str(path_conda.parent))
+    # Same-named file in cwd is still rejected rather than executed or silently
+    # ignored in favor of another solver, matching main.
+    with pytest.raises(FileNotFoundError):
+        determine_conda_executable("my-solver", mamba=False, micromamba=False)
+    assert not marker.exists()
+    # A bare name absent from both PATH and cwd still falls through to discovery.
+    assert (
+        Path(
+            determine_conda_executable("missing-solver", mamba=False, micromamba=False)
+        )
+        == path_conda
+    )
+    assert not marker.exists()
+
+    path_solver = fake_executable("my-solver", "2.10.0")
+    monkeypatch.setenv("PATH", str(path_solver.parent))
+    selected = determine_conda_executable("my-solver", mamba=False, micromamba=False)
+    assert Path(selected) == path_solver
+    assert describe_executable(selected).flavor == "micromamba"
+    assert not marker.exists()
+
+
+def test_explicit_directory_does_not_fall_back_to_discovery(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    from conda_lock.conda_lock import main
+
+    fallback_conda = fake_executable("conda", "conda 24.11.3")
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("PATH", str(fallback_conda.parent))
+
+    project_dir = tmp_path / "project"
+    subdir = project_dir / "dir-solver"
+    subdir.mkdir(parents=True)
+    env_yml = project_dir / "environment.yml"
+    env_yml.write_text("channels:\n  - conda-forge\ndependencies:\n  - tzdata\n")
+    lockfile = project_dir / "conda-lock.yml"
+    monkeypatch.chdir(project_dir)
+
+    for directory_arg in [
+        "dir-solver",
+        os.curdir,
+        os.path.join(os.curdir, "dir-solver"),
+        str(subdir),
+    ]:
+        with pytest.raises(FileNotFoundError):
+            determine_conda_executable(directory_arg, mamba=False, micromamba=False)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "lock",
+            "-f",
+            str(env_yml),
+            "--conda",
+            str(subdir),
+            "--lockfile",
+            str(lockfile),
+        ],
+    )
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
+    assert not lockfile.exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows locks the current working directory"
+)
+def test_describe_executable_absolute_path_with_deleted_cwd(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    executable = fake_executable("mm", "2.10.0")
+    vanished = tmp_path / "vanished"
+    vanished.mkdir()
+    original_cwd = Path.cwd()
+    os.chdir(vanished)
+    try:
+        try:
+            vanished.rmdir()
+        except OSError:
+            pytest.skip("filesystem does not allow removing the working directory")
+        described = describe_executable(executable)
+        assert (described.path, described.flavor, described.version) == (
+            executable,
+            "micromamba",
+            Version("2.10.0"),
+        )
+    finally:
+        os.chdir(original_cwd)
+
+
+@pytest.mark.parametrize(
+    ("version_output", "flavor"),
+    [
+        ("conda 24.11.3", "conda"),
+        ("2.10.0", "micromamba"),
+    ],
+)
+def test_conda_exe_with_canonical_name_is_selected_and_described_by_what_it_is(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version_output: str,
+    flavor: str,
+) -> None:
+    executable = fake_executable("conda", version_output)
+    monkeypatch.setenv("CONDA_EXE", str(executable))
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    assert _ensureconda(conda=True) == executable
+    selected = determine_conda_executable(None, mamba=False, micromamba=False)
+    assert Path(selected) == executable
+    assert describe_executable(selected).flavor == flavor
+    assert is_micromamba(selected) == (flavor == "micromamba")
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "flavor"),
+    [
+        ("micromamba", "2.10.0", "micromamba"),
+        ("mm", "2.10.0", "micromamba"),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", "mamba"),
+        ("custom-conda-wrapper", "conda 24.11.3", "conda"),
+    ],
+)
+def test_conda_exe_with_non_conda_name_is_skipped_unless_explicitly_selected(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    version_output: str,
+    flavor: str,
+) -> None:
+    executable = fake_executable(name, version_output)
+    monkeypatch.setenv("CONDA_EXE", str(executable))
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    assert _ensureconda(conda=True) is None
+
+    selected = determine_conda_executable(executable, mamba=False, micromamba=False)
+    assert Path(selected) == executable
+    assert describe_executable(selected).flavor == flavor

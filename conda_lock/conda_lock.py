@@ -10,7 +10,6 @@ import os
 import pathlib
 import posixpath
 import re
-import subprocess
 import sys
 import tempfile
 
@@ -26,7 +25,7 @@ import click
 import yaml
 import yaml.error
 
-from ensureconda.api import ensureconda
+from ensureconda import ensure
 from ensureconda.resolve import platform_subdir
 
 from conda_lock import tempdir_manager
@@ -102,12 +101,7 @@ PLATFORM_PATTERN = re.compile(r"^# platform: (.*)$")
 INPUT_HASH_PATTERN = re.compile(r"^# input_hash: (.*)$")
 
 
-HAVE_MAMBA = (
-    ensureconda(
-        mamba=True, micromamba=False, conda=False, conda_exe=False, no_install=True
-    )
-    is not None
-)
+HAVE_MAMBA = ensure(["mamba"], install="never", probe_version=False) is not None
 
 
 KIND_EXPLICIT: Literal["explicit"] = "explicit"
@@ -182,10 +176,7 @@ def _do_validate_platform(platform: str) -> tuple[bool, str]:
 
 def do_validate_platform(lockfile: str) -> None:
     platform_lockfile = extract_platform(lockfile)
-    try:
-        success, platform_sys = _do_validate_platform(platform_lockfile)
-    except KeyError:
-        raise RuntimeError(f"Unknown platform type in lockfile '{platform_lockfile}'.")
+    success, platform_sys = _do_validate_platform(platform_lockfile)
     if not success:
         raise PlatformValidationError(
             f"Platform in lockfile '{platform_lockfile}' is not compatible with system platform '{platform_sys}'."
@@ -1190,11 +1181,6 @@ def run_lock(
     _conda_exe = determine_conda_executable(
         conda_exe, mamba=mamba, micromamba=micromamba
     )
-    version_info = subprocess.check_output(
-        [_conda_exe, "--version"], encoding="utf-8"
-    ).strip()
-    logger.debug(f"Executable has version: {version_info}")
-
     make_lock_files(
         conda=_conda_exe,
         src_files=environment_files,
