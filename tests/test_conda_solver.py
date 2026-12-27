@@ -74,6 +74,10 @@ def test_solve_conda_merges_duplicate_dependency_specs(monkeypatch) -> None:
         ("mm", "2.10.0", "update", False),
         ("mamba", "mamba 1.5.12\nconda 24.11.3", "update", True),
         ("mamba", "2.9.0", "update", True),
+        # mamba 1 under a custom name is recognized by --version; mamba 2
+        # under a custom name prints micromamba's format and needs no pinning.
+        ("py-solver", "mamba 1.5.12\nconda 24.11.3", "update", True),
+        ("mamba2", "2.10.0", "update", False),
     ],
 )
 def test_update_specs_for_arch_runs_the_command_of_the_flavor(

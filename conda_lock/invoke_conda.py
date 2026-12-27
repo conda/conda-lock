@@ -1,3 +1,4 @@
+import errno
 import logging
 import os
 import pathlib
@@ -53,13 +54,22 @@ def _ensureconda(
     return None if found is None else found.path
 
 
+def _is_bare_command_name(name: str) -> bool:
+    return (
+        name not in ("", os.curdir, os.pardir)
+        and not os.path.dirname(name)
+        and not os.path.splitdrive(name)[0]
+    )
+
+
 def _determine_conda_executable(
     conda_executable: PathLike | None, mamba: bool, micromamba: bool
 ) -> Iterator[PathLike | None]:
     if conda_executable:
-        if pathlib.Path(conda_executable).exists():
+        name = os.fspath(conda_executable)
+        if not _is_bare_command_name(name) and pathlib.Path(conda_executable).is_file():
             yield conda_executable
-        yield shutil.which(conda_executable)
+        yield shutil.which(name)
 
     yield _ensureconda(mamba=mamba, micromamba=micromamba, conda=True, conda_exe=True)
 
@@ -88,9 +98,16 @@ def _absolute_path(conda: PathLike) -> str:
     name = os.fspath(conda)
     # A bare name is a command on PATH, as it is for subprocess. ensureconda
     # would look for it in the working directory.
-    path = name if os.path.dirname(name) else shutil.which(name) or name
-    # Unlike abspath(), pathlib keeps "..", which matters after a symlink.
-    return os.fspath(pathlib.Path(os.getcwd(), path))
+    if _is_bare_command_name(name):
+        resolved = shutil.which(name)
+        if resolved is None:
+            raise FileNotFoundError(errno.ENOENT, "No such executable on PATH", name)
+        path = resolved
+    else:
+        path = name
+    # Unlike abspath(), Path.absolute() keeps ".." (which matters after a
+    # symlink) and avoids calling getcwd() when path is already absolute.
+    return os.fspath(pathlib.Path(path).absolute())
 
 
 @cache
