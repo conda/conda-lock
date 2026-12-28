@@ -22,6 +22,24 @@ If mamba is not installed, it will attempt to install it using [ensureconda](htt
 
 ---
 
+## --metadata
+
+By default a lockfile records nothing about the run that produced it, so
+locking again without changes gives the same file. `--md` (or `--metadata`)
+adds one piece of information each time it is given:
+
+- `timestamp`, `git_sha`, `git_user_name`, `git_user_email`, `input_md5` and
+  `input_sha` are stored under `metadata` in the lockfile.
+- `conda_lock_version` and `solver` are written to the comment at the top of
+  the lockfile: the version of conda-lock, and the executable and version that
+  the most recent solve used, for example `micromamba 2.10.0`.
+
+```bash
+conda-lock lock --md conda_lock_version --md solver
+```
+
+---
+
 ## --filename-template
 
 By default, `conda-lock` store its output in `conda-lock.yml` in the current
