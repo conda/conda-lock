@@ -6,7 +6,7 @@ import shutil
 import sys
 import typing
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -57,6 +57,30 @@ def conda_exe(_conda_exe_type: str) -> PathLike:
     if _conda_exe is not None:
         return _conda_exe
     pytest.skip(f"{_conda_exe_type} is not installed")
+
+
+@pytest.fixture
+def fake_executable(tmp_path: Path) -> Callable[[str, str], Path]:
+    """Create programs that print the given text, whatever their arguments."""
+    count = 0
+
+    def create(name: str, version_output: str) -> Path:
+        nonlocal count
+        count += 1
+        directory = tmp_path / f"fake-executable-{count}"
+        directory.mkdir()
+        lines = version_output.splitlines()
+        if sys.platform == "win32":
+            path = directory / f"{name}.bat"
+            script = ["@echo off", *(f"echo {line}" for line in lines)]
+        else:
+            path = directory / name
+            script = ["#!/bin/sh", *(f"echo '{line}'" for line in lines)]
+        path.write_text("\n".join(script) + "\n")
+        path.chmod(0o755)
+        return path
+
+    return create
 
 
 @pytest.fixture(scope="session")

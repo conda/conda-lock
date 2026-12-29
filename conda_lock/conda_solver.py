@@ -29,6 +29,7 @@ from conda_lock.invoke_conda import (
     _get_conda_flags,
     conda_env_override,
     conda_pkgs_dir,
+    is_mamba,
     is_micromamba,
 )
 from conda_lock.lockfile import apply_categories
@@ -451,7 +452,7 @@ def update_specs_for_arch(
             #   * install -> update target if current version incompatible with constraint, otherwise _do nothing_
             # Our `update` should always update the target to the latest version compatible with the constraint,
             # while updating as few other packages as possible. With mamba this can only be done with pinning.
-            if pathlib.Path(conda).name.startswith("mamba"):
+            if is_mamba(conda):
                 # pin non-updated packages to prevent _any_ movement
                 pinned_filename = pathlib.Path(prefix) / "conda-meta" / "pinned"
                 assert not pinned_filename.exists()
