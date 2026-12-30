@@ -612,3 +612,153 @@ def test_determine_conda_executable_fails_if_nothing_is_found(
     monkeypatch.setattr(invoke_conda, "ensure", lambda targets, **kwargs: None)
     with pytest.raises(RuntimeError, match="Could not find conda"):
         determine_conda_executable(None, mamba=True, micromamba=True)
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "exit_code"),
+    [
+        ("conda", "conda 4.6.14", 0),
+        ("conda", "conda 0.0.0.dev0+placeholder", 0),
+        ("micromamba", "0.7.14", 0),
+        ("micromamba", "2.9.0rc0", 0),
+        ("mamba", "mamba 1.5.3\nconda 23.11.0", 0),
+        ("micromamba", "The following argument was not expected", 109),
+        ("conda", None, None),  # broken launch
+    ],
+)
+def test_automatic_discovery_skips_outdated_or_broken_executables(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    version_output: str | None,
+    exit_code: int | None,
+) -> None:
+    if version_output is None:
+        bad_dir = tmp_path / "broken-bin"
+        bad_dir.mkdir()
+        if sys.platform == "win32":
+            bad = bad_dir / f"{name}.exe"
+            bad.write_text("not a PE binary\n")
+        else:
+            bad = bad_dir / name
+            bad.write_text("#!/nonexistent/conda-lock-test-interpreter\n")
+            bad.chmod(0o755)
+    else:
+        bad = fake_executable(name, version_output)
+        if exit_code:
+            exit_line = (
+                f"exit /b {exit_code}"
+                if sys.platform == "win32"
+                else f"exit {exit_code}"
+            )
+            bad.write_text(bad.read_text() + exit_line + "\n")
+
+    fallback = (
+        fake_executable("micromamba", "2.10.0")
+        if name == "micromamba"
+        else fake_executable("conda", "conda 24.11.3")
+    )
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bad.parent), str(fallback.parent)]))
+
+    selected = determine_conda_executable(
+        None, mamba=True, micromamba=(name == "micromamba")
+    )
+    assert Path(selected) == fallback
+
+
+def test_automatic_discovery_accepts_older_mamba_with_compatible_conda(
+    fake_executable: Callable[[str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mamba = fake_executable("mamba", "mamba 1.5.3\nconda 23.10.0")
+    fallback_conda = fake_executable("conda", "conda 24.11.3")
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(mamba.parent), str(fallback_conda.parent)])
+    )
+    real_determine = invoke_conda.determine_conda_version
+    conda_version_probes: list[object] = []
+
+    def counting_determine(exe: Path) -> Version:
+        conda_version_probes.append(exe)
+        return real_determine(exe)
+
+    monkeypatch.setattr(invoke_conda, "determine_conda_version", counting_determine)
+    assert Path(determine_conda_executable(None, mamba=True, micromamba=False)) == mamba
+    assert conda_version_probes == [mamba]
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "problem"),
+    [
+        (
+            "conda",
+            "conda 4.6.14",
+            "conda 4.6.14 at {path} is too old: conda-lock needs conda 4.7 or newer",
+        ),
+        ("conda", "conda 4.7.5", None),
+        (
+            "conda_standalone",
+            "conda 4.6.14",
+            "conda_standalone 4.6.14 at {path} is too old: conda-lock needs conda_standalone 4.7 or newer",
+        ),
+        (
+            "micromamba",
+            "0.7.14",
+            "micromamba 0.7.14 at {path} is too old: conda-lock needs micromamba 0.8 or newer",
+        ),
+        ("mm", "0.7.14", "micromamba 0.7.14 at {path} is too old"),
+        ("micromamba", "0.8.0", None),
+        ("micromamba", "2.9.0rc0", None),
+        ("mamba", "mamba 0.18.2\nconda 4.12.0", None),
+        ("mamba", "mamba 1.5.3\nconda 23.10.0", None),
+        ("mamba", "mamba 1.5.3\nconda not-a-version", None),
+        (
+            "mamba",
+            "mamba 1.5.3\nconda 23.11.0",
+            "mamba 1.5.3 at {path} cannot run the conda 23.11.0 it is installed with",
+        ),
+        ("mamba", "mamba 1.5.4\nconda 23.11.0", None),
+        ("mamba", "2.0.0", None),
+        ("conda", "conda 0.0.0.dev0+placeholder", None),
+        ("micromamba", "not a version", None),
+        ("wrapper", "usage: wrapper", None),
+    ],
+)
+def test_explicit_conda_executable_rejects_versions_below_minimum(
+    fake_executable: Callable[[str, str], Path],
+    name: str,
+    version_output: str,
+    problem: str | None,
+) -> None:
+    executable = fake_executable(name, version_output)
+    if problem is None:
+        assert (
+            determine_conda_executable(executable, mamba=True, micromamba=False)
+            == executable
+        )
+    else:
+        with pytest.raises(RuntimeError) as e:
+            determine_conda_executable(executable, mamba=True, micromamba=False)
+        assert problem.format(path=executable) in str(e.value)
+        assert "Upgrade it, or select another executable with --conda." in str(e.value)
+
+
+def test_explicit_conda_executable_propagates_failed_version_probe(
+    fake_executable: Callable[[str, str], Path],
+) -> None:
+    executable = fake_executable(
+        "micromamba", "The following argument was not expected"
+    )
+    exit_line = "exit /b 109" if sys.platform == "win32" else "exit 109"
+    executable.write_text(executable.read_text() + exit_line + "\n")
+    with pytest.raises(subprocess.CalledProcessError) as e:
+        determine_conda_executable(executable, mamba=True, micromamba=False)
+    assert e.value.returncode == 109
