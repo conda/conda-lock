@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from conda_lock import conda_solver
+from conda_lock import conda_solver, invoke_conda
 from conda_lock.invoke_conda import describe_executable
 from conda_lock.lookup import DEFAULT_MAPPING_URL
 from conda_lock.models.channel import Channel
@@ -44,6 +44,11 @@ def test_solve_conda_merges_duplicate_dependency_specs(monkeypatch) -> None:
 
         monkeypatch.setattr(conda_solver, "solve_specs_for_arch", solve_specs_for_arch)
 
+        monkeypatch.setattr(
+            conda_solver,
+            "verified_channel_records",
+            lambda conda, platform, records, **kwargs: {r["name"]: r for r in records},
+        )
         planned = conda_solver.solve_conda(
             conda="micromamba",
             specs={
@@ -112,6 +117,10 @@ def test_update_specs_for_arch_runs_the_command_of_the_flavor(
         },
     )
     monkeypatch.setattr(conda_solver.subprocess, "run", run)
+    # Skip the verification of the locked packages against the channel.
+    monkeypatch.setattr(
+        conda_solver, "verified_channel_records", lambda *args, **kwargs: None
+    )
 
     with pytest.raises(Solved):
         conda_solver.update_specs_for_arch(
@@ -154,8 +163,51 @@ def test_get_pkgs_dirs_runs_the_command_of_the_flavor(
         commands.append(cmd)
         return json.dumps({"pkgs_dirs": ["/pkgs"]}).encode()
 
-    monkeypatch.setattr(conda_solver.subprocess, "check_output", check_output)
-    assert conda_solver._get_pkgs_dirs(conda=executable, platform="linux-64") == [
+    monkeypatch.setattr(invoke_conda.subprocess, "check_output", check_output)
+    assert invoke_conda.get_pkgs_dirs(conda=executable, platform="linux-64") == [
         Path("/pkgs")
     ]
     assert commands == [[str(executable), *arguments]]
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "accepts_the_option"),
+    [
+        ("conda", "conda 24.11.3", True),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", True),
+        # mamba 2 and micromamba reject --no-default-packages.
+        ("mamba", "2.9.0", False),
+        ("micromamba", "2.10.0", False),
+        ("mm", "2.10.0", False),
+    ],
+)
+def test_solve_specs_for_arch_disables_default_packages_where_they_exist(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    version_output: str,
+    accepts_the_option: bool,
+) -> None:
+    executable = fake_executable(name, version_output)
+    describe_executable(executable)  # before subprocess is replaced
+
+    class Solved(Exception):
+        pass
+
+    commands = []
+
+    def run(cmd: list[str], **kwargs: Any) -> "subprocess.CompletedProcess[str]":
+        commands.append(cmd)
+        raise Solved
+
+    monkeypatch.setattr(conda_solver.subprocess, "run", run)
+    with pytest.raises(Solved):
+        conda_solver.solve_specs_for_arch(
+            conda=executable,
+            channels=[Channel.from_string("conda-forge")],
+            specs=["zlib"],
+            platform="linux-64",
+        )
+
+    [command] = commands
+    assert ("--no-default-packages" in command) == accepts_the_option
