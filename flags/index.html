@@ -1136,6 +1136,9 @@
 <p>If you wish to specify a particular conda/mamba executable to use to perform the solve this can be provided as follows</p>
 <div class="highlight"><pre><span></span><code>conda-lock<span class="w"> </span>--conda<span class="w"> </span>some_path_to_conda
 </code></pre></div>
+<p>The value is a path, or the name of a command on <code>PATH</code>. conda-lock fails if
+it can't find the executable; it doesn't fall back to another one. The
+<code>CONDA_LOCK_CONDA</code> environment variable sets the same option.</p>
 <hr />
 <h2 id="-mamba">--mamba</h2>
 <p>If you want to make use of mamba in order to perform faster solves this can be enabled with</p>
