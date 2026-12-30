@@ -125,6 +125,7 @@ def _invoke_conda(
     command_args: Sequence[PathLike],
     post_args: Sequence[PathLike] = [],
     check_call: bool = False,
+    stdout_level: int = logging.INFO,
 ) -> "subprocess.Popen[str]":
     """
     Invoke external conda executable
@@ -143,6 +144,8 @@ def _invoke_conda(
         Optional arguments to append to command_args
     check_call :
         If True, raise CalledProcessError if conda returns != 0
+    stdout_level :
+        Level at which to log what conda prints to stdout on success
 
     """
     if prefix and name:
@@ -183,7 +186,7 @@ def _invoke_conda(
                 def read_stdout() -> None:
                     assert p.stdout is not None
                     for line in _process_stdout(p.stdout):
-                        logging.info(line)
+                        logging.log(stdout_level, line)
                         stdout.append(line)
 
                 stdout_thread = threading.Thread(target=read_stdout)
@@ -199,6 +202,14 @@ def _invoke_conda(
             # Stop descendants before Popen.__exit__ blocks on the stdout reader.
             _stop_process_tree(p)
             raise
+
+    if (
+        p.returncode != 0
+        and stdout_level < logging.INFO
+        and not logging.getLogger().isEnabledFor(stdout_level)
+    ):
+        for line in stdout:
+            logging.info(line)
 
     if check_call and p.returncode != 0:
         raise subprocess.CalledProcessError(

@@ -448,3 +448,79 @@ def test_invoke_conda_closes_stdin(
         if write_fd != -1:
             os.close(write_fd)
     assert seen_stdin == [subprocess.DEVNULL]
+
+
+def test_invoke_conda_logs_stdout_at_the_requested_level(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    program = "import sys; print('to stdout'); print('to stderr', file=sys.stderr)"
+    failing_program = f"{program}; sys.exit(1)"
+
+    def root_records() -> list[tuple[str, int]]:
+        found = [
+            (record.getMessage(), record.levelno)
+            for record in caplog.records
+            if record.name == "root"  # what the program printed
+        ]
+        caplog.clear()
+        return found
+
+    with caplog.at_level(logging.DEBUG):
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", program],
+        )
+        assert dict(root_records()) == {
+            "to stdout": logging.INFO,
+            "to stderr": logging.ERROR,
+        }
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", program],
+            stdout_level=logging.DEBUG,
+        )
+        assert dict(root_records()) == {
+            "to stdout": logging.DEBUG,
+            "to stderr": logging.ERROR,
+        }
+        # When DEBUG is already enabled, a failure does not emit stdout twice.
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", failing_program],
+            stdout_level=logging.DEBUG,
+        )
+        assert sorted(root_records()) == [
+            ("to stderr", logging.ERROR),
+            ("to stdout", logging.DEBUG),
+        ]
+
+    with caplog.at_level(logging.INFO):
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", program],
+            stdout_level=logging.DEBUG,
+        )
+        assert dict(root_records()) == {"to stderr": logging.ERROR}
+        # When the command exits nonzero, collected stdout diagnostics (such as
+        # libmamba's overwrite-refusal prompt) are surfaced at INFO.
+        with pytest.raises(subprocess.CalledProcessError):
+            _invoke_conda(
+                sys.executable,
+                prefix=str(tmp_path / "env"),
+                name=None,
+                command_args=["-c", failing_program],
+                check_call=True,
+                stdout_level=logging.DEBUG,
+            )
+        assert dict(root_records()) == {
+            "to stdout": logging.INFO,
+            "to stderr": logging.ERROR,
+        }

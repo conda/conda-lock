@@ -2355,11 +2355,18 @@ def conda_supports_env(conda_exe: str):
 @pytest.mark.parametrize(
     ("name", "version_output", "command"),
     [
-        ("conda", "conda 24.11.3", ["env", "create"]),
-        ("mamba", "mamba 1.5.12\nconda 24.11.3", ["env", "create"]),
-        ("micromamba", "2.10.0", ["create"]),
+        ("conda", "conda 24.11.3", ["env", "create", "--quiet"]),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", ["env", "create", "--quiet"]),
+        ("mamba", "2.8.1", ["env", "create", "--quiet"]),
+        ("micromamba", "2.8.1", ["create", "--quiet"]),
         # micromamba under another name used to be run like conda.
-        ("mm", "2.10.0", ["create"]),
+        ("mm", "2.8.1", ["create", "--quiet"]),
+        # Since 2.9.0, --quiet also hides the errors of mamba and micromamba.
+        ("mamba", "2.9.0", ["env", "create", "--file"]),
+        ("micromamba", "2.9.0.rc0", ["create", "--file"]),
+        ("micromamba", "2.10.0", ["create", "--file"]),
+        ("mm", "2.10.0", ["create", "--file"]),
+        ("micromamba", "not a version", ["create", "--file"]),
     ],
 )
 def test_do_conda_install_runs_the_env_command_of_the_flavor(
@@ -2376,7 +2383,7 @@ def test_do_conda_install_runs_the_env_command_of_the_flavor(
         conda_lock_module,
         "_invoke_conda",
         lambda conda, prefix, name, command_args, **kwargs: commands.append(
-            command_args
+            (command_args, kwargs.get("stdout_level", logging.INFO))
         ),
     )
     env_file = tmp_path / "environment.yml"
@@ -2390,8 +2397,26 @@ def test_do_conda_install_runs_the_env_command_of_the_flavor(
         copy=False,
     )
 
-    [arguments] = commands
-    assert arguments[: len(command) + 1] == [*command, "--quiet"]
+    [(arguments, stdout_level)] = commands
+    assert arguments[: len(command)] == command
+    # Environment-file installs rely on closed stdin rather than --yes so they
+    # do not auto-confirm overwriting an existing environment.
+    assert "--yes" not in arguments
+    # Without --quiet, the transaction report stays out of the default output.
+    assert stdout_level == (logging.INFO if "--quiet" in command else logging.DEBUG)
+
+    commands.clear()
+    explicit_file = tmp_path / "explicit.lock"
+    explicit_file.write_text("@EXPLICIT\n")
+    do_conda_install(
+        conda=executable,
+        prefix=str(tmp_path / "prefix"),
+        name=None,
+        file=explicit_file,
+        copy=False,
+    )
+    [(explicit_arguments, _)] = commands
+    assert "--yes" in explicit_arguments
 
 
 @pytest.mark.parametrize("kind", ["explicit", "env", "lock"])
