@@ -3,7 +3,6 @@ import logging
 import os
 import pathlib
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -15,11 +14,8 @@ from functools import lru_cache
 from logging import getLogger
 from typing import IO, Any, Literal, TypeAlias
 
-from ensureconda.api import (
-    determine_mamba_version,
-    determine_micromamba_version,
-    ensureconda,
-)
+from ensureconda import CondaExecutable, ensure, identify, which
+from ensureconda.api import determine_conda_version, determine_mamba_version
 from packaging.version import Version
 
 from conda_lock.models.channel import Channel
@@ -35,6 +31,33 @@ MAMBA_ROOT_PREFIX: str | None = None
 
 _TERMINATE_GRACE_SECONDS = 5.0
 
+# Versions below these floors fail across lock, update, or install (conda < 4.7
+# lacks virtual_system; micromamba 0.5-0.7 either locks wrong-subdir packages or
+# fails --update). mamba has no standalone floor (0.18.2 works), except that
+# mamba <= 1.5.3 cannot run conda >= 23.11 (#577).
+MINIMUM_VERSIONS: dict[str, Version] = {
+    "micromamba": Version("0.8"),
+    "conda": Version("4.7"),
+    "conda_standalone": Version("4.7"),
+}
+
+_IDENTIFIED: dict[str, CondaExecutable] = {}
+
+
+def _incompatible_mamba_conda(executable: CondaExecutable) -> Version | None:
+    """Return the paired conda version if mamba < 1.5.4 cannot run it (#577)."""
+    if (
+        executable.flavor != "mamba"
+        or executable.version is None
+        or executable.version >= Version("1.5.4")
+    ):
+        return None
+    try:
+        conda_version = determine_conda_version(executable.path)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return conda_version if conda_version >= Version("23.11") else None
+
 
 def _ensureconda(
     mamba: bool = False,
@@ -42,40 +65,136 @@ def _ensureconda(
     conda: bool = False,
     conda_exe: bool = False,
 ) -> pathlib.Path | None:
-    _conda_exe = ensureconda(
-        mamba=mamba,
-        micromamba=micromamba,
-        conda=conda,
-        conda_exe=conda_exe,
-    )
-
-    if _conda_exe is None:
+    targets = [
+        f"{flavor}>={MINIMUM_VERSIONS[flavor]}"
+        if flavor in MINIMUM_VERSIONS
+        else flavor
+        for flavor, wanted in [
+            ("mamba", mamba),
+            ("micromamba", micromamba),
+            ("conda", conda),
+            ("conda_standalone", conda_exe),
+        ]
+        if wanted
+    ]
+    found = ensure(targets, install="per-target")
+    if found is not None and found.flavor == "mamba":
+        skip_reason: str | None = None
+        try:
+            bad_conda = _incompatible_mamba_conda(found)
+            if bad_conda is not None:
+                skip_reason = f"incompatible with conda {bad_conda}"
+        except (subprocess.SubprocessError, OSError) as error:
+            skip_reason = str(error)
+        if skip_reason is not None:
+            logger.warning("Skipping %s: %s", found.path, skip_reason)
+            targets = ["mamba>=1.5.4" if t == "mamba" else t for t in targets]
+            found = ensure(targets, install="per-target")
+    if found is None:
         return None
-    return pathlib.Path(_conda_exe)
+    _IDENTIFIED[os.fspath(found.path)] = found
+    return found.path
 
 
-def _determine_conda_executable(
-    conda_executable: PathLike | None, mamba: bool, micromamba: bool
-) -> Iterator[PathLike | None]:
-    if conda_executable:
-        if pathlib.Path(conda_executable).exists():
-            yield conda_executable
-        yield shutil.which(conda_executable)
-
-    yield _ensureconda(mamba=mamba, micromamba=micromamba, conda=True, conda_exe=True)
+def _find_executable(conda_executable: PathLike) -> PathLike:
+    """Find the executable the user asked for: a path, or a command on PATH."""
+    resolved = which(conda_executable)
+    if resolved is None:
+        try:
+            resolved = identify(conda_executable).path
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                f"Could not find the conda executable {os.fspath(conda_executable)!r}"
+            ) from error
+    return os.fspath(resolved) if isinstance(conda_executable, str) else resolved
 
 
 def determine_conda_executable(
     conda_executable: PathLike | None, mamba: bool, micromamba: bool
 ) -> PathLike:
-    for candidate in _determine_conda_executable(conda_executable, mamba, micromamba):
-        if candidate is not None:
-            if is_micromamba(candidate):
-                if determine_micromamba_version(str(candidate)) < Version("0.17"):
-                    mamba_root_prefix()
-            logger.debug(f"Found conda executable: {candidate}")
-            return candidate
-    raise RuntimeError("Could not find conda (or compatible) executable")
+    """Find the executable to run.
+
+    If conda_executable is given, use it or fail. Otherwise search for mamba
+    and micromamba as requested, then for conda, installing micromamba or
+    conda-standalone if nothing else is found.
+    """
+    candidate: PathLike | None
+    if conda_executable is not None:
+        candidate = _find_executable(conda_executable)
+    else:
+        candidate = _ensureconda(
+            mamba=mamba, micromamba=micromamba, conda=True, conda_exe=True
+        )
+        if candidate is None:
+            raise RuntimeError("Could not find conda (or compatible) executable")
+    executable = describe_executable(candidate)
+    if conda_executable is not None:
+        _require_supported_version(executable)
+    if (
+        executable.flavor == "micromamba"
+        and executable.version is not None
+        and executable.version < Version("0.17")
+    ):
+        mamba_root_prefix()
+    logger.debug("Found %s %s at %s", executable.flavor, executable.version, candidate)
+    return candidate
+
+
+def _require_supported_version(executable: CondaExecutable) -> None:
+    """Fail if an explicitly selected executable is known not to work."""
+    if executable.version is None:
+        return
+    minimum = MINIMUM_VERSIONS.get(executable.flavor)
+    if minimum is not None and executable.version < minimum:
+        raise RuntimeError(
+            f"{executable.flavor} {executable.version} at {executable.path} is too "
+            f"old: conda-lock needs {executable.flavor} {minimum} or newer. "
+            "Upgrade it, or select another executable with --conda."
+        )
+    bad_conda = _incompatible_mamba_conda(executable)
+    if bad_conda is not None:
+        raise RuntimeError(
+            f"mamba {executable.version} at {executable.path} cannot run the conda "
+            f"{bad_conda} it is installed with: conda 23.11 and newer need "
+            "mamba 1.5.4 or newer. Upgrade it, or select another executable with "
+            "--conda."
+        )
+
+
+def _identify(path: str) -> CondaExecutable:
+    cached = _IDENTIFIED.get(path)
+    if cached is not None:
+        return cached
+    try:
+        identified = identify(path)
+    except ValueError:
+        # Neither the file name nor the output of --version says what this is.
+        logger.warning("Could not recognize %s; treating it as conda", path)
+        identified = CondaExecutable(pathlib.Path(path), "conda", None)
+    _IDENTIFIED[path] = identified
+    return identified
+
+
+def describe_executable(conda: PathLike) -> CondaExecutable:
+    """Report the flavor and version of a conda, mamba or micromamba executable.
+
+    ensureconda decides the flavor ("conda", "conda_standalone", "mamba" or
+    "micromamba") from the output of ``--version`` and from the file name.
+    mamba 2 under another name is reported as micromamba, which prints the
+    same output. A program that it cannot recognize is treated as conda, with
+    a warning.
+
+    Results are cached by absolute path for the life of the process. The
+    version is None if ``--version`` exits 0 without printing a version. Raise
+    FileNotFoundError if the executable does not exist, is a directory, or is a
+    bare command name absent from PATH; PermissionError if an explicit path is
+    not executable; and OSError or subprocess.SubprocessError if ``--version``
+    fails.
+    """
+    resolved = which(conda)
+    if resolved is None:
+        return identify(conda)
+    return _identify(os.fspath(resolved))
 
 
 def _invoke_conda(
@@ -85,6 +204,7 @@ def _invoke_conda(
     command_args: Sequence[PathLike],
     post_args: Sequence[PathLike] = [],
     check_call: bool = False,
+    stdout_level: int = logging.INFO,
 ) -> "subprocess.Popen[str]":
     """
     Invoke external conda executable
@@ -103,6 +223,8 @@ def _invoke_conda(
         Optional arguments to append to command_args
     check_call :
         If True, raise CalledProcessError if conda returns != 0
+    stdout_level :
+        Level at which to log what conda prints to stdout on success
 
     """
     if prefix and name:
@@ -125,6 +247,7 @@ def _invoke_conda(
 
     with subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         bufsize=1,
@@ -142,7 +265,7 @@ def _invoke_conda(
                 def read_stdout() -> None:
                     assert p.stdout is not None
                     for line in _process_stdout(p.stdout):
-                        logging.info(line)
+                        logging.log(stdout_level, line)
                         stdout.append(line)
 
                 stdout_thread = threading.Thread(target=read_stdout)
@@ -158,6 +281,14 @@ def _invoke_conda(
             # Stop descendants before Popen.__exit__ blocks on the stdout reader.
             _stop_process_tree(p)
             raise
+
+    if (
+        p.returncode != 0
+        and stdout_level < logging.INFO
+        and not logging.getLogger().isEnabledFor(stdout_level)
+    ):
+        for line in stdout:
+            logging.info(line)
 
     if check_call and p.returncode != 0:
         raise subprocess.CalledProcessError(
@@ -404,9 +535,11 @@ def reset_conda_pkgs_dir() -> None:
 
 
 def is_micromamba(conda: PathLike) -> bool:
-    return str(conda).endswith("micromamba") or str(conda).lower().endswith(
-        "micromamba.exe"
-    )
+    return describe_executable(conda).flavor == "micromamba"
+
+
+def is_mamba(conda: PathLike) -> bool:
+    return describe_executable(conda).flavor == "mamba"
 
 
 def extract_json_object(proc_stdout: str) -> str:

@@ -31,6 +31,7 @@ from conda_lock.invoke_conda import (
     conda_env_override,
     conda_pkgs_dir,
     extract_json_object,
+    is_mamba,
     is_micromamba,
     mamba_binary_version,
 )
@@ -623,7 +624,7 @@ def update_specs_for_arch(
                 specs if repair else (),
                 installed,
                 update,
-                pin_installed=pathlib.Path(conda).name.startswith("mamba"),
+                pin_installed=is_mamba(conda),
             )
             # NB: [micro]mamba and mainline conda have different semantics for `install` and `update`
             # - conda:
@@ -637,7 +638,7 @@ def update_specs_for_arch(
             #   * install -> update target if current version incompatible with constraint, otherwise _do nothing_
             # Our `update` should always update the target to the latest version compatible with the constraint,
             # while updating as few other packages as possible. With mamba this can only be done with pinning.
-            if pathlib.Path(conda).name.startswith("mamba"):
+            if is_mamba(conda):
                 args = [
                     str(conda),
                     "install" if repair else "update",

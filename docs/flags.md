@@ -32,6 +32,16 @@ If you wish to specify a particular conda/mamba executable to use to perform the
 conda-lock --conda some_path_to_conda
 ```
 
+The value is a path, or the name of a command on `PATH`. conda-lock fails if
+it can't find the executable; it doesn't fall back to another one. The
+`CONDA_LOCK_CONDA` environment variable sets the same option.
+
+conda-lock requires conda 4.7 or micromamba 0.8 (or newer), and rejects mamba
+1.5.3 and older when paired with conda 23.11 or newer. Automatic discovery skips
+broken executables (as well as older, prerelease, or unversioned conda and
+micromamba builds), while `--conda` fails if given an incompatible or broken
+one.
+
 ---
 
 ## --mamba
@@ -43,6 +53,24 @@ conda-lock --mamba some_path_to_conda
 ```
 
 If mamba is not installed, it will attempt to install it using [ensureconda](https://github.com/conda-incubator/ensureconda)
+
+---
+
+## --metadata
+
+By default a lockfile records nothing about the run that produced it, so
+locking again without changes gives the same file. `--md` (or `--metadata`)
+adds one piece of information each time it is given:
+
+- `timestamp`, `git_sha`, `git_user_name`, `git_user_email`, `input_md5` and
+  `input_sha` are stored under `metadata` in the lockfile.
+- `conda_lock_version` and `solver` are written to the comment at the top of
+  the lockfile: the version of conda-lock, and the executable and version that
+  the most recent solve used, for example `micromamba 2.10.0`.
+
+```bash
+conda-lock lock --md conda_lock_version --md solver
+```
 
 ---
 

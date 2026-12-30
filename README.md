@@ -62,6 +62,9 @@ Note: If there is an existing lockfile, it is used as constraint when
 regenerating the lockfile. This can be useful for adding new packages while
 keeping everything else locked.
 
+To export an existing environment with conda 26.5 or later, see conda's
+[guide to multi-platform lockfiles](https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html#multi-platform-lockfiles).
+
 ### Pre 1.0 compatible usage (explicit per platform locks)
 
 If you were making use of conda-lock before the 1.0 release that added unified lockfiles

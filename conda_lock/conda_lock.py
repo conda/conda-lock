@@ -10,7 +10,6 @@ import os
 import pathlib
 import posixpath
 import re
-import subprocess
 import sys
 import tempfile
 
@@ -26,8 +25,7 @@ import click
 import yaml
 import yaml.error
 
-from ensureconda.api import ensureconda
-from ensureconda.resolve import platform_subdir
+from ensureconda import ensure, platform_subdir
 
 from conda_lock import tempdir_manager
 from conda_lock.click_helpers import OrderedGroup
@@ -53,6 +51,7 @@ from conda_lock.export_lock_spec import EditableDependency, render_pixi_toml
 from conda_lock.invoke_conda import (
     PathLike,
     _invoke_conda,
+    describe_executable,
     determine_conda_executable,
     is_micromamba,
 )
@@ -102,12 +101,7 @@ PLATFORM_PATTERN = re.compile(r"^# platform: (.*)$")
 INPUT_HASH_PATTERN = re.compile(r"^# input_hash: (.*)$")
 
 
-HAVE_MAMBA = (
-    ensureconda(
-        mamba=True, micromamba=False, conda=False, conda_exe=False, no_install=True
-    )
-    is not None
-)
+HAVE_MAMBA = ensure(["mamba"], install="never", probe_version=False) is not None
 
 
 KIND_EXPLICIT: Literal["explicit"] = "explicit"
@@ -182,14 +176,23 @@ def _do_validate_platform(platform: str) -> tuple[bool, str]:
 
 def do_validate_platform(lockfile: str) -> None:
     platform_lockfile = extract_platform(lockfile)
-    try:
-        success, platform_sys = _do_validate_platform(platform_lockfile)
-    except KeyError:
-        raise RuntimeError(f"Unknown platform type in lockfile '{platform_lockfile}'.")
+    success, platform_sys = _do_validate_platform(platform_lockfile)
     if not success:
         raise PlatformValidationError(
             f"Platform in lockfile '{platform_lockfile}' is not compatible with system platform '{platform_sys}'."
         )
+
+
+def _quiet_hides_errors(conda: PathLike) -> bool:
+    """Whether --quiet makes the executable silent even when it fails.
+
+    Since 2.9.0 the --quiet option of mamba and micromamba turns off logging,
+    errors included (mamba-org/mamba#4202).
+    """
+    executable = describe_executable(conda)
+    return executable.flavor in ("mamba", "micromamba") and (
+        executable.version is None or executable.version.release >= (2, 9)
+    )
 
 
 def do_conda_install(
@@ -216,17 +219,20 @@ def do_conda_install(
     env_prefix = ["env"] if kind == "env" and not is_micromamba(conda) else []
     copy_arg = ["--copy"] if kind != "env" and copy else []
     yes_arg = ["--yes"] if kind != "env" else []
+    # --quiet keeps progress reports out of the log. Where it would hide the
+    # errors too, log the reports at DEBUG instead.
+    quiet = not _quiet_hides_errors(conda)
 
     additional_args = [
         *env_prefix,
         "create",
-        "--quiet",
+        *(["--quiet"] if quiet else []),
         *copy_arg,
         "--file",
         str(file),
         *yes_arg,
     ]
-    _conda(additional_args)
+    _conda(additional_args, stdout_level=logging.INFO if quiet else logging.DEBUG)
 
     if not pip_requirements:
         return
@@ -455,10 +461,16 @@ def make_lock_files(  # noqa: C901
                 new_lock_content = lock_content_to_persist.merge(fresh_lock_content)
 
             if "lock" in kinds:
+                solver = None
+                if MetadataOption.Solver in metadata_choices:
+                    executable = describe_executable(conda)
+                    version = executable.version or "(unknown version)"
+                    solver = f"{executable.flavor} {version}"
                 write_conda_lock_file(
                     new_lock_content,
                     lockfile_path,
                     metadata_choices=metadata_choices,
+                    solver=solver,
                 )
                 print(
                     " - Install lock using:",
@@ -1190,11 +1202,6 @@ def run_lock(
     _conda_exe = determine_conda_executable(
         conda_exe, mamba=mamba, micromamba=micromamba
     )
-    version_info = subprocess.check_output(
-        [_conda_exe, "--version"], encoding="utf-8"
-    ).strip()
-    logger.debug(f"Executable has version: {version_info}")
-
     make_lock_files(
         conda=_conda_exe,
         src_files=environment_files,
