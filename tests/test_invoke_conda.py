@@ -257,19 +257,12 @@ def test_bare_name_does_not_probe_working_directory(
 
     path_conda = fake_executable("conda", "conda 24.11.3")
     monkeypatch.setenv("PATH", str(path_conda.parent))
-    # Same-named file in cwd is still rejected rather than executed or silently
-    # ignored in favor of another solver, matching main.
-    with pytest.raises(FileNotFoundError):
-        determine_conda_executable("my-solver", mamba=False, micromamba=False)
-    assert not marker.exists()
-    # A bare name absent from both PATH and cwd still falls through to discovery.
-    assert (
-        Path(
-            determine_conda_executable("missing-solver", mamba=False, micromamba=False)
-        )
-        == path_conda
-    )
-    assert not marker.exists()
+    # Neither a same-named file in cwd nor a missing bare name is executed or
+    # silently ignored in favor of another solver.
+    for missing_bare in ["my-solver", "missing-solver"]:
+        with pytest.raises(RuntimeError, match="Could not find the conda executable"):
+            determine_conda_executable(missing_bare, mamba=False, micromamba=False)
+        assert not marker.exists()
 
     path_solver = fake_executable("my-solver", "2.10.0")
     monkeypatch.setenv("PATH", str(path_solver.parent))
@@ -308,7 +301,7 @@ def test_explicit_directory_does_not_fall_back_to_discovery(
         os.path.join(os.curdir, "dir-solver"),
         str(subdir),
     ]:
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(RuntimeError, match="Could not find the conda executable"):
             determine_conda_executable(directory_arg, mamba=False, micromamba=False)
 
     result = CliRunner().invoke(
@@ -324,7 +317,7 @@ def test_explicit_directory_does_not_fall_back_to_discovery(
         ],
     )
     assert result.exit_code != 0
-    assert isinstance(result.exception, FileNotFoundError)
+    assert isinstance(result.exception, RuntimeError)
     assert not lockfile.exists()
 
 
@@ -524,3 +517,89 @@ def test_invoke_conda_logs_stdout_at_the_requested_level(
             "to stdout": logging.INFO,
             "to stderr": logging.ERROR,
         }
+
+
+@pytest.fixture
+def no_automatic_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    def ensure(*args: object, **kwargs: object) -> None:
+        raise AssertionError("ensureconda must not be asked for another executable")
+
+    monkeypatch.setattr(invoke_conda, "ensure", ensure)
+
+
+@pytest.mark.parametrize(
+    "requested",
+    [
+        "",
+        "conda-lock-test-typo",  # no such command
+        os.path.join("typo", "micromamba"),  # no such file
+        ".",
+        "a-directory",
+        os.path.join(".", "a-directory"),
+    ],
+)
+def test_determine_conda_executable_fails_if_the_requested_one_is_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_automatic_selection: None,
+    requested: str,
+) -> None:
+    (tmp_path / "a-directory").mkdir()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError, match="Could not find the conda executable") as e:
+        determine_conda_executable(requested, mamba=True, micromamba=True)
+    assert repr(requested) in str(e.value)
+
+
+def test_determine_conda_executable_finds_the_requested_command_on_path(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    no_automatic_selection: None,
+) -> None:
+    executable = fake_executable("conda-lock-test-conda", "conda 24.11.3")
+    monkeypatch.setenv("PATH", str(executable.parent), prepend=os.pathsep)
+    found = determine_conda_executable(
+        "conda-lock-test-conda", mamba=False, micromamba=False
+    )
+    assert Path(found) == executable
+
+
+def test_determine_conda_executable_finds_the_requested_path_without_extension(
+    fake_executable: Callable[[str, str], Path], no_automatic_selection: None
+) -> None:
+    # On Windows the stand-in is a .bat file; elsewhere it has no extension.
+    executable = fake_executable("mm", "2.10.0")
+    found = determine_conda_executable(
+        str(executable.with_suffix("")), mamba=False, micromamba=False
+    )
+    assert Path(found) == executable
+
+
+def test_determine_conda_executable_returns_the_requested_path(
+    fake_executable: Callable[[str, str], Path], no_automatic_selection: None
+) -> None:
+    executable = fake_executable("mm", "2.10.0")
+    assert determine_conda_executable(executable, mamba=True, micromamba=False) == (
+        executable
+    )
+    assert determine_conda_executable(
+        str(executable), mamba=False, micromamba=False
+    ) == str(executable)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="every file is executable")
+def test_determine_conda_executable_fails_if_the_requested_file_cannot_run(
+    tmp_path: Path, no_automatic_selection: None
+) -> None:
+    not_executable = tmp_path / "micromamba"
+    not_executable.write_text("#!/bin/sh\necho 2.10.0\n")
+    with pytest.raises(PermissionError, match="Not an executable file"):
+        determine_conda_executable(not_executable, mamba=False, micromamba=False)
+
+
+def test_determine_conda_executable_fails_if_nothing_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(invoke_conda, "ensure", lambda targets, **kwargs: None)
+    with pytest.raises(RuntimeError, match="Could not find conda"):
+        determine_conda_executable(None, mamba=True, micromamba=True)
