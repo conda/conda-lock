@@ -8,6 +8,10 @@ If you wish to specify a particular conda/mamba executable to use to perform the
 conda-lock --conda some_path_to_conda
 ```
 
+The value is a path, or the name of a command on `PATH`. conda-lock fails if
+it can't find the executable; it doesn't fall back to another one. The
+`CONDA_LOCK_CONDA` environment variable sets the same option.
+
 ---
 
 ## --mamba

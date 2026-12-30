@@ -2427,6 +2427,74 @@ def test_do_conda_install_runs_the_env_command_of_the_flavor(
     assert "--yes" in explicit_arguments
 
 
+@pytest.mark.parametrize(
+    ("arguments", "env", "missing"),
+    [
+        (
+            ["lock", "--conda", "conda-lock-test-typo", "-p", "linux-64"],
+            {},
+            "conda-lock-test-typo",
+        ),
+        (
+            ["lock", "-p", "linux-64"],
+            {"CONDA_LOCK_CONDA": "conda-lock-test-typo"},
+            "conda-lock-test-typo",
+        ),
+        (
+            ["install", "--conda", "conda-lock-test-typo", "--name", "env", "x.lock"],
+            {},
+            "conda-lock-test-typo",
+        ),
+        (["lock", "--conda", "", "-p", "linux-64"], {}, ""),
+        (["install", "--conda", "", "--name", "env", "x.lock"], {}, ""),
+    ],
+)
+def test_requested_executable_must_exist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    env: dict[str, str],
+    missing: str,
+) -> None:
+    """A mistyped or empty --conda must fail rather than falling back silently."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "environment.yml").write_text(
+        "channels: [conda-forge]\ndependencies: [zlib]\n"
+    )
+    (tmp_path / "x.lock").write_text("# platform: linux-64\n@EXPLICIT\n")
+    result = CliRunner().invoke(main, arguments, env=env)
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+    assert str(result.exception) == f"Could not find the conda executable {missing!r}"
+
+
+def test_empty_conda_lock_conda_envvar_uses_automatic_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Click maps CONDA_LOCK_CONDA='' to None so CI env matrices still auto-discover."""
+    monkeypatch.chdir(tmp_path)
+    seen: list[object] = []
+
+    def stop_at_selection(
+        conda_executable: object, mamba: bool, micromamba: bool
+    ) -> str:
+        seen.append(conda_executable)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(
+        conda_lock_module, "determine_conda_executable", stop_at_selection
+    )
+    (tmp_path / "x.lock").write_text("# platform: linux-64\n@EXPLICIT\n")
+    result = CliRunner().invoke(
+        main,
+        ["install", "--name", "env", "x.lock"],
+        env={"CONDA_LOCK_CONDA": ""},
+    )
+    assert result.exit_code == 0
+    assert seen == [None]
+    assert not (tmp_path / "conda-lock.yml").exists()
+
+
 @pytest.mark.parametrize("kind", ["explicit", "env", "lock"])
 def test_install(
     request: "pytest.FixtureRequest",
