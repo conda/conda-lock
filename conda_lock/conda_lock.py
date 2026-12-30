@@ -25,8 +25,7 @@ import click
 import yaml
 import yaml.error
 
-from ensureconda import ensure
-from ensureconda.resolve import platform_subdir
+from ensureconda import ensure, platform_subdir
 
 from conda_lock import tempdir_manager
 from conda_lock.click_helpers import OrderedGroup

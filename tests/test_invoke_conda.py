@@ -154,7 +154,6 @@ def test_describe_executable_finds_a_bare_name_on_path(
 ) -> None:
     executable = fake_executable("conda-lock-test-mm", "2.10.0")
     monkeypatch.setenv("PATH", str(executable.parent), prepend=os.pathsep)
-    # ensureconda alone would look for the name in the working directory.
     monkeypatch.chdir(tmp_path)
     assert describe_executable("conda-lock-test-mm") == CondaExecutable(
         executable, "micromamba", Version("2.10.0")

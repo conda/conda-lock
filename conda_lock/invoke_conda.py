@@ -1,9 +1,7 @@
-import errno
 import logging
 import os
 import pathlib
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -15,7 +13,7 @@ from functools import cache
 from logging import getLogger
 from typing import IO, TypeAlias
 
-from ensureconda import CondaExecutable, ensure, identify
+from ensureconda import CondaExecutable, ensure, identify, which
 from packaging.version import Version
 
 from conda_lock.models.channel import Channel
@@ -54,27 +52,17 @@ def _ensureconda(
     return None if found is None else found.path
 
 
-def _is_bare_command_name(name: str) -> bool:
-    return (
-        name not in ("", os.curdir, os.pardir)
-        and not os.path.dirname(name)
-        and not os.path.splitdrive(name)[0]
-    )
-
-
 def _determine_conda_executable(
     conda_executable: PathLike | None, mamba: bool, micromamba: bool
 ) -> Iterator[PathLike | None]:
     if conda_executable:
-        name = os.fspath(conda_executable)
-        if _is_bare_command_name(name):
-            yield shutil.which(name)
-            if pathlib.Path(conda_executable).exists():
-                yield conda_executable
-        else:
-            if pathlib.Path(conda_executable).exists():
-                yield conda_executable
-            yield shutil.which(name)
+        resolved = which(conda_executable)
+        if resolved is not None:
+            yield (
+                os.fspath(resolved) if isinstance(conda_executable, str) else resolved
+            )
+        elif pathlib.Path(conda_executable).exists():
+            yield conda_executable
 
     yield _ensureconda(mamba=mamba, micromamba=micromamba, conda=True, conda_exe=True)
 
@@ -98,23 +86,6 @@ def determine_conda_executable(
     raise RuntimeError("Could not find conda (or compatible) executable")
 
 
-def _absolute_path(conda: PathLike) -> str:
-    """Name the file that running ``conda`` starts, whatever the spelling."""
-    name = os.fspath(conda)
-    # A bare name is a command on PATH, as it is for subprocess. ensureconda
-    # would look for it in the working directory.
-    if _is_bare_command_name(name):
-        resolved = shutil.which(name)
-        if resolved is None:
-            raise FileNotFoundError(errno.ENOENT, "No such executable on PATH", name)
-        path = resolved
-    else:
-        path = name
-    # Unlike abspath(), Path.absolute() keeps ".." (which matters after a
-    # symlink) and avoids calling getcwd() when path is already absolute.
-    return os.fspath(pathlib.Path(path).absolute())
-
-
 @cache
 def _identify(path: str) -> CondaExecutable:
     try:
@@ -135,11 +106,16 @@ def describe_executable(conda: PathLike) -> CondaExecutable:
     a warning.
 
     Results are cached by absolute path for the life of the process. The
-    version is None if ``--version`` fails or prints no version. Raise
-    FileNotFoundError if the path does not exist or is a directory, and
-    PermissionError if it is not executable.
+    version is None if ``--version`` exits 0 without printing a version. Raise
+    FileNotFoundError if the executable does not exist, is a directory, or is a
+    bare command name absent from PATH; PermissionError if an explicit path is
+    not executable; and OSError or subprocess.SubprocessError if ``--version``
+    fails.
     """
-    return _identify(_absolute_path(conda))
+    resolved = which(conda)
+    if resolved is None:
+        return identify(conda)
+    return _identify(os.fspath(resolved))
 
 
 def _invoke_conda(

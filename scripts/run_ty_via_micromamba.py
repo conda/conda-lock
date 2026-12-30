@@ -25,7 +25,7 @@ import sys
 
 from pathlib import Path
 
-from ensureconda.api import ensureconda
+from ensureconda import ensureconda
 
 
 def main(argv: list[str]) -> int:
