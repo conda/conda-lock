@@ -12,6 +12,12 @@ The value is a path, or the name of a command on `PATH`. conda-lock fails if
 it can't find the executable; it doesn't fall back to another one. The
 `CONDA_LOCK_CONDA` environment variable sets the same option.
 
+conda-lock requires conda 4.7 or micromamba 0.8 (or newer), and rejects mamba
+1.5.3 and older when paired with conda 23.11 or newer. Automatic discovery skips
+broken executables (as well as older, prerelease, or unversioned conda and
+micromamba builds), while `--conda` fails if given an incompatible or broken
+one.
+
 ---
 
 ## --mamba

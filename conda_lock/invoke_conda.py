@@ -9,11 +9,11 @@ import threading
 import time
 
 from collections.abc import Iterator, Sequence
-from functools import cache
 from logging import getLogger
 from typing import IO, TypeAlias
 
 from ensureconda import CondaExecutable, ensure, identify, which
+from ensureconda.api import determine_conda_version
 from packaging.version import Version
 
 from conda_lock.models.channel import Channel
@@ -29,6 +29,33 @@ MAMBA_ROOT_PREFIX: str | None = None
 
 _TERMINATE_GRACE_SECONDS = 5.0
 
+# Versions below these floors fail across lock, update, or install (conda < 4.7
+# lacks virtual_system; micromamba 0.5-0.7 either locks wrong-subdir packages or
+# fails --update). mamba has no standalone floor (0.18.2 works), except that
+# mamba <= 1.5.3 cannot run conda >= 23.11 (#577).
+MINIMUM_VERSIONS: dict[str, Version] = {
+    "micromamba": Version("0.8"),
+    "conda": Version("4.7"),
+    "conda_standalone": Version("4.7"),
+}
+
+_IDENTIFIED: dict[str, CondaExecutable] = {}
+
+
+def _incompatible_mamba_conda(executable: CondaExecutable) -> Version | None:
+    """Return the paired conda version if mamba < 1.5.4 cannot run it (#577)."""
+    if (
+        executable.flavor != "mamba"
+        or executable.version is None
+        or executable.version >= Version("1.5.4")
+    ):
+        return None
+    try:
+        conda_version = determine_conda_version(executable.path)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return conda_version if conda_version >= Version("23.11") else None
+
 
 def _ensureconda(
     mamba: bool = False,
@@ -37,8 +64,10 @@ def _ensureconda(
     conda_exe: bool = False,
 ) -> pathlib.Path | None:
     targets = [
-        target
-        for target, wanted in [
+        f"{flavor}>={MINIMUM_VERSIONS[flavor]}"
+        if flavor in MINIMUM_VERSIONS
+        else flavor
+        for flavor, wanted in [
             ("mamba", mamba),
             ("micromamba", micromamba),
             ("conda", conda),
@@ -46,10 +75,23 @@ def _ensureconda(
         ]
         if wanted
     ]
-    # Search and install in the order of ensureconda's old API. The version is
-    # probed once, by describe_executable().
-    found = ensure(targets, install="per-target", probe_version=False)
-    return None if found is None else found.path
+    found = ensure(targets, install="per-target")
+    if found is not None and found.flavor == "mamba":
+        skip_reason: str | None = None
+        try:
+            bad_conda = _incompatible_mamba_conda(found)
+            if bad_conda is not None:
+                skip_reason = f"incompatible with conda {bad_conda}"
+        except (subprocess.SubprocessError, OSError) as error:
+            skip_reason = str(error)
+        if skip_reason is not None:
+            logger.warning("Skipping %s: %s", found.path, skip_reason)
+            targets = ["mamba>=1.5.4" if t == "mamba" else t for t in targets]
+            found = ensure(targets, install="per-target")
+    if found is None:
+        return None
+    _IDENTIFIED[os.fspath(found.path)] = found
+    return found.path
 
 
 def _find_executable(conda_executable: PathLike) -> PathLike:
@@ -84,6 +126,8 @@ def determine_conda_executable(
         if candidate is None:
             raise RuntimeError("Could not find conda (or compatible) executable")
     executable = describe_executable(candidate)
+    if conda_executable is not None:
+        _require_supported_version(executable)
     if (
         executable.flavor == "micromamba"
         and executable.version is not None
@@ -94,14 +138,39 @@ def determine_conda_executable(
     return candidate
 
 
-@cache
+def _require_supported_version(executable: CondaExecutable) -> None:
+    """Fail if an explicitly selected executable is known not to work."""
+    if executable.version is None:
+        return
+    minimum = MINIMUM_VERSIONS.get(executable.flavor)
+    if minimum is not None and executable.version < minimum:
+        raise RuntimeError(
+            f"{executable.flavor} {executable.version} at {executable.path} is too "
+            f"old: conda-lock needs {executable.flavor} {minimum} or newer. "
+            "Upgrade it, or select another executable with --conda."
+        )
+    bad_conda = _incompatible_mamba_conda(executable)
+    if bad_conda is not None:
+        raise RuntimeError(
+            f"mamba {executable.version} at {executable.path} cannot run the conda "
+            f"{bad_conda} it is installed with: conda 23.11 and newer need "
+            "mamba 1.5.4 or newer. Upgrade it, or select another executable with "
+            "--conda."
+        )
+
+
 def _identify(path: str) -> CondaExecutable:
+    cached = _IDENTIFIED.get(path)
+    if cached is not None:
+        return cached
     try:
-        return identify(path)
+        identified = identify(path)
     except ValueError:
         # Neither the file name nor the output of --version says what this is.
         logger.warning("Could not recognize %s; treating it as conda", path)
-        return CondaExecutable(pathlib.Path(path), "conda", None)
+        identified = CondaExecutable(pathlib.Path(path), "conda", None)
+    _IDENTIFIED[path] = identified
+    return identified
 
 
 def describe_executable(conda: PathLike) -> CondaExecutable:
