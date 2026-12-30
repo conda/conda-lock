@@ -165,6 +165,7 @@ def _invoke_conda(
 
     with subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         bufsize=1,

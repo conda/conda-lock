@@ -6,7 +6,7 @@ import time
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import pytest
 
@@ -408,3 +408,43 @@ def test_conda_exe_with_non_conda_name_is_skipped_unless_explicitly_selected(
     selected = determine_conda_executable(executable, mamba=False, micromamba=False)
     assert Path(selected) == executable
     assert describe_executable(selected).flavor == flavor
+
+
+def test_invoke_conda_closes_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pytest replaces fd 0 with /dev/null by default; record Popen's stdin
+    # argument and put readable data on fd 0 so this test fails under normal
+    # pytest capture if stdin=subprocess.DEVNULL is removed.
+    seen_stdin: list[object] = []
+    real_popen = invoke_conda.subprocess.Popen
+
+    def recording_popen(*args: Any, **kwargs: Any) -> Any:
+        seen_stdin.append(kwargs.get("stdin"))
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(invoke_conda.subprocess, "Popen", recording_popen)
+
+    read_fd, write_fd = os.pipe()
+    saved_stdin = os.dup(0)
+    try:
+        os.write(write_fd, b"y\n")
+        os.close(write_fd)
+        write_fd = -1
+        os.dup2(read_fd, 0)
+        program = "import sys; sys.exit(0 if sys.stdin.read() == '' else 2)"
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", program],
+            check_call=True,
+        )
+        assert os.read(0, 2) == b"y\n"
+    finally:
+        os.dup2(saved_stdin, 0)
+        os.close(saved_stdin)
+        os.close(read_fd)
+        if write_fd != -1:
+            os.close(write_fd)
+    assert seen_stdin == [subprocess.DEVNULL]
