@@ -299,6 +299,20 @@ class TestTemporaryFileWithContents:
         # Should be cleaned up
         assert not saved_path.exists()
 
+    def test_custom_suffix(self, test_temp_dir):
+        """Test temporary_file_with_contents with custom suffix."""
+        content = "channels: []\ndependencies: []\n"
+
+        with tm.temporary_file_with_contents(
+            content, suffix=".yml", dir=str(test_temp_dir), delete=True
+        ) as path:
+            assert path.exists()
+            assert path.read_text() == content
+            assert path.name.endswith(".yml")
+            saved_path = path
+
+        assert not saved_path.exists()
+
 
 class TestTracking:
     """Test directory tracking functionality."""
