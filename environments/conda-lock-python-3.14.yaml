@@ -15,11 +15,11 @@
 version: 1
 metadata:
   content_hash:
-    linux-64: aac52451a14e6431d86e14ad27c40fdc87d1feeeb5ee1fe00806d03a67ae794f
-    osx-64: 460a7b43ee1046293528a2593f0a080ba84f777b874dea9027cc39b97a36d062
-    osx-arm64: f23ca7db71b70b7c792a239b23f354960de936a05e89d232eb7b39613c7c20cc
-    win-64: d94507c09bb46f687592236708c59726e75606c6f228a44395b9ee7c2e6dde67
-    linux-aarch64: 66965fcb09568415ceaa2d277c9274bdfa6d0cbad9d1b997b8f4a8e7f18d7158
+    linux-64: 6e00a24e75173c3b0f0add6b7798974450203a43954466e405bfb96e86c6f9d4
+    osx-64: 41ce4f9318819e231ed18d5324d89edf1defc1a752ca76814f2cfbbd7ba19723
+    osx-arm64: 617667cf2e3d250d73bccfe96e25f7e92334e03b08f7d3b05ca47e942fc90572
+    win-64: 2401b0fc22d1624e5d5686aa129f21ea87b4335effd2558d7cb37e4192ce16ff
+    linux-aarch64: 9ebecc7b5f209444f35193d02285742c2a03fee60f0bea9eec147e2fc713ea81
   channels:
   - url: conda-forge
     used_env_vars: []
@@ -3668,7 +3668,7 @@ package:
   category: main
   optional: false
 - name: ensureconda
-  version: 1.8.0
+  version: 1.9.0
   manager: conda
   platform: linux-64
   dependencies:
@@ -3679,14 +3679,14 @@ package:
     packaging: '>=22'
     python: '>=3.10'
     requests: '>=2'
-  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.8.0-pyhc364b38_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.9.0-pyhc364b38_0.conda
   hash:
-    md5: bc744eacea11dd89f8b7c40ef0c520eb
-    sha256: 900902e34dd95d138adb38c8b6d4c4e5e51f8ef7fe1e5acb9761bda3c5da9cd2
+    md5: b33e6ffaadac8e463f049b382abbeb80
+    sha256: a193aef8978fd7a1ae48b6111f294ed71986917f4a4fe662d7744b49dde1b659
   category: main
   optional: false
 - name: ensureconda
-  version: 1.8.0
+  version: 1.9.0
   manager: conda
   platform: linux-aarch64
   dependencies:
@@ -3697,14 +3697,14 @@ package:
     packaging: '>=22'
     python: '>=3.10'
     requests: '>=2'
-  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.8.0-pyhc364b38_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.9.0-pyhc364b38_0.conda
   hash:
-    md5: bc744eacea11dd89f8b7c40ef0c520eb
-    sha256: 900902e34dd95d138adb38c8b6d4c4e5e51f8ef7fe1e5acb9761bda3c5da9cd2
+    md5: b33e6ffaadac8e463f049b382abbeb80
+    sha256: a193aef8978fd7a1ae48b6111f294ed71986917f4a4fe662d7744b49dde1b659
   category: main
   optional: false
 - name: ensureconda
-  version: 1.8.0
+  version: 1.9.0
   manager: conda
   platform: osx-64
   dependencies:
@@ -3715,14 +3715,14 @@ package:
     packaging: '>=22'
     python: '>=3.10'
     requests: '>=2'
-  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.8.0-pyhc364b38_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.9.0-pyhc364b38_0.conda
   hash:
-    md5: bc744eacea11dd89f8b7c40ef0c520eb
-    sha256: 900902e34dd95d138adb38c8b6d4c4e5e51f8ef7fe1e5acb9761bda3c5da9cd2
+    md5: b33e6ffaadac8e463f049b382abbeb80
+    sha256: a193aef8978fd7a1ae48b6111f294ed71986917f4a4fe662d7744b49dde1b659
   category: main
   optional: false
 - name: ensureconda
-  version: 1.8.0
+  version: 1.9.0
   manager: conda
   platform: osx-arm64
   dependencies:
@@ -3733,14 +3733,14 @@ package:
     packaging: '>=22'
     python: '>=3.10'
     requests: '>=2'
-  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.8.0-pyhc364b38_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.9.0-pyhc364b38_0.conda
   hash:
-    md5: bc744eacea11dd89f8b7c40ef0c520eb
-    sha256: 900902e34dd95d138adb38c8b6d4c4e5e51f8ef7fe1e5acb9761bda3c5da9cd2
+    md5: b33e6ffaadac8e463f049b382abbeb80
+    sha256: a193aef8978fd7a1ae48b6111f294ed71986917f4a4fe662d7744b49dde1b659
   category: main
   optional: false
 - name: ensureconda
-  version: 1.8.0
+  version: 1.9.0
   manager: conda
   platform: win-64
   dependencies:
@@ -3751,10 +3751,10 @@ package:
     packaging: '>=22'
     python: '>=3.10'
     requests: '>=2'
-  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.8.0-pyhc364b38_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ensureconda-1.9.0-pyhc364b38_0.conda
   hash:
-    md5: bc744eacea11dd89f8b7c40ef0c520eb
-    sha256: 900902e34dd95d138adb38c8b6d4c4e5e51f8ef7fe1e5acb9761bda3c5da9cd2
+    md5: b33e6ffaadac8e463f049b382abbeb80
+    sha256: a193aef8978fd7a1ae48b6111f294ed71986917f4a4fe662d7744b49dde1b659
   category: main
   optional: false
 - name: exceptiongroup

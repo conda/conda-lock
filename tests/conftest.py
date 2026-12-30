@@ -16,7 +16,7 @@ import pytest
 import requests
 
 from docker.models.containers import Container
-from ensureconda.resolve import platform_subdir
+from ensureconda import platform_subdir
 
 from conda_lock._vendor.poetry.locations import DEFAULT_CACHE_DIR
 from conda_lock.invoke_conda import PathLike, _ensureconda

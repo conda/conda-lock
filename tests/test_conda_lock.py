@@ -30,7 +30,7 @@ import yaml
 
 from click.testing import CliRunner
 from click.testing import Result as CliResult
-from ensureconda.resolve import platform_subdir
+from ensureconda import platform_subdir
 from flaky import flaky
 from freezegun import freeze_time
 
