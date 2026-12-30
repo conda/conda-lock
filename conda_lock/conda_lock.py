@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from collections.abc import Generator, Sequence, Set
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from importlib.metadata import distribution
 from types import TracebackType
@@ -195,6 +195,10 @@ def _quiet_hides_errors(conda: PathLike) -> bool:
     )
 
 
+def _is_explicit_lockfile(content: str) -> bool:
+    return "@EXPLICIT" in {line.strip() for line in content.splitlines()}
+
+
 def do_conda_install(
     conda: PathLike,
     prefix: "str | None",
@@ -204,17 +208,17 @@ def do_conda_install(
 ) -> None:
     _conda = partial(_invoke_conda, conda, prefix, name, check_call=True)
 
-    kind = "env" if file.name.endswith(".yml") else "explicit"
-
-    if kind == "explicit":
-        with open(file) as explicit_env:
-            pip_requirements = [
-                line.split("# pip ")[1]
-                for line in explicit_env
-                if line.startswith("# pip ")
-            ]
-    else:
-        pip_requirements = []
+    content = read_file(file)
+    kind = "explicit" if _is_explicit_lockfile(content) else "env"
+    pip_requirements = (
+        [
+            line.split("# pip ")[1]
+            for line in content.splitlines()
+            if line.startswith("# pip ")
+        ]
+        if kind == "explicit"
+        else []
+    )
 
     env_prefix = ["env"] if kind == "env" and not is_micromamba(conda) else []
     copy_arg = ["--copy"] if kind != "env" and copy else []
@@ -223,16 +227,27 @@ def do_conda_install(
     # errors too, log the reports at DEBUG instead.
     quiet = not _quiet_hides_errors(conda)
 
-    additional_args = [
-        *env_prefix,
-        "create",
-        *(["--quiet"] if quiet else []),
-        *copy_arg,
-        "--file",
-        str(file),
-        *yes_arg,
-    ]
-    _conda(additional_args, stdout_level=logging.INFO if quiet else logging.DEBUG)
+    # libmamba selects its YAML vs @EXPLICIT parser by filename suffix.
+    if kind == "env" and not file.name.endswith((".yml", ".yaml")):
+        file_ctx = temporary_file_with_contents(content, suffix=".yml")
+    elif kind == "explicit" and file.name.lower().endswith((".yml", ".yaml")):
+        file_ctx = temporary_file_with_contents(content, suffix=".lock")
+    else:
+        file_ctx = nullcontext(file)
+    with file_ctx as install_file:
+        additional_args = [
+            *env_prefix,
+            "create",
+            *(["--quiet"] if quiet else []),
+            *copy_arg,
+            "--file",
+            str(install_file),
+            *yes_arg,
+        ]
+        _conda(
+            additional_args,
+            stdout_level=logging.INFO if quiet else logging.DEBUG,
+        )
 
     if not pip_requirements:
         return
@@ -1102,15 +1117,16 @@ def _render_lockfile_for_install(
 
 def _detect_lockfile_kind(path: pathlib.Path) -> TKindAll:
     content = path.read_text(encoding="utf-8")
-    if "@EXPLICIT" in {line.strip() for line in content.splitlines()}:
+    if _is_explicit_lockfile(content):
         return "explicit"
     try:
         lockfile = yaml.safe_load(content)
-        if {"channels", "dependencies"} <= set(lockfile):
-            return "env"
-        if "version" in lockfile:
-            # Version validation is handled by `lockfile.parse_conda_lock_file`
-            return "lock"
+        if isinstance(lockfile, dict):
+            if {"channels", "dependencies"} <= set(lockfile):
+                return "env"
+            if "version" in lockfile:
+                # Version validation is handled by `lockfile.parse_conda_lock_file`
+                return "lock"
         raise UnknownLockfileKind(f"Could not detect the kind of lockfile at {path}")
     except yaml.YAMLError:
         raise UnknownLockfileKind(

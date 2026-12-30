@@ -232,6 +232,7 @@ def temporary_file_with_contents(
     content: str,
     *,
     prefix: str = "conda-lock-",
+    suffix: str = "",
     dir: str | None = None,
     delete: bool | None = None,
 ) -> Generator[pathlib.Path]:
@@ -254,6 +255,8 @@ def temporary_file_with_contents(
         File content to write.
     prefix : str
         Prefix for the temporary filename.
+    suffix : str
+        Suffix for the temporary filename.
     dir : str | None
         Directory in which to create the temporary file.
     delete : bool | None
@@ -267,7 +270,9 @@ def temporary_file_with_contents(
     """
     from conda_lock.common import write_file
 
-    tf = tempfile.NamedTemporaryFile(prefix=prefix, dir=dir, delete=False)
+    tf = tempfile.NamedTemporaryFile(
+        prefix=prefix, suffix=suffix, dir=dir, delete=False
+    )
     try:
         tf.close()
         write_file(content, tf.name)

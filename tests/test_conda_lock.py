@@ -2394,37 +2394,189 @@ def test_do_conda_install_runs_the_env_command_of_the_flavor(
             (command_args, kwargs.get("stdout_level", logging.INFO))
         ),
     )
-    env_file = tmp_path / "environment.yml"
-    env_file.write_text("dependencies: []\n")
+    for env_name in ("environment.yml", "environment.yaml", "ENVIRONMENT.YML"):
+        commands.clear()
+        env_file = tmp_path / env_name
+        env_file.write_text("dependencies: []\n")
 
-    do_conda_install(
-        conda=executable,
-        prefix=str(tmp_path / "prefix"),
-        name=None,
-        file=env_file,
-        copy=False,
+        do_conda_install(
+            conda=executable,
+            prefix=str(tmp_path / "prefix"),
+            name=None,
+            file=env_file,
+            copy=False,
+        )
+
+        [(arguments, stdout_level)] = commands
+        assert arguments[: len(command)] == command
+        passed_file = Path(arguments[arguments.index("--file") + 1])
+        assert passed_file.name.endswith((".yml", ".yaml"))
+        # Environment-file installs rely on closed stdin rather than --yes so they
+        # do not auto-confirm overwriting an existing environment.
+        assert "--yes" not in arguments
+        # Without --quiet, the transaction report stays out of the default output.
+        assert stdout_level == (logging.INFO if "--quiet" in command else logging.DEBUG)
+
+    for explicit_name in ("explicit.lock", "explicit.yml"):
+        commands.clear()
+        explicit_file = tmp_path / explicit_name
+        explicit_file.write_text("@EXPLICIT\n")
+        do_conda_install(
+            conda=executable,
+            prefix=str(tmp_path / "prefix"),
+            name=None,
+            file=explicit_file,
+            copy=False,
+        )
+        [(explicit_arguments, _)] = commands
+        passed_explicit = Path(
+            explicit_arguments[explicit_arguments.index("--file") + 1]
+        )
+        assert not passed_explicit.name.lower().endswith((".yml", ".yaml"))
+        assert "--yes" in explicit_arguments
+
+
+@pytest.mark.parametrize("filename", ["env.yml", "env.yaml", "ENV.YML", "env.lock"])
+@pytest.mark.parametrize("use_auth", [False, True])
+def test_install_preserves_env_kind_and_yaml_suffix(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filename: str,
+    use_auth: bool,
+) -> None:
+    """Environment lockfiles must not be misclassified as explicit due to filename or --auth."""
+    conda = fake_executable("conda", "conda 24.11.3")
+    seen: list[tuple[list[str], str]] = []
+
+    def record_invoke(
+        conda_exe: object,
+        prefix: str | None,
+        name: str | None,
+        command_args: list[str],
+        **kwargs: object,
+    ) -> None:
+        file_arg = Path(command_args[command_args.index("--file") + 1])
+        seen.append((list(command_args), file_arg.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(conda_lock_module, "_invoke_conda", record_invoke)
+    subdir = platform_subdir()
+    env_file = tmp_path / filename
+    env_file.write_text(
+        f"# platform: {subdir}\n"
+        "channels:\n"
+        "  - https://conda.mychannel.cloud/conda-forge\n"
+        "dependencies: []\n",
+        encoding="utf-8",
     )
 
-    [(arguments, stdout_level)] = commands
-    assert arguments[: len(command)] == command
-    # Environment-file installs rely on closed stdin rather than --yes so they
-    # do not auto-confirm overwriting an existing environment.
-    assert "--yes" not in arguments
-    # Without --quiet, the transaction report stays out of the default output.
-    assert stdout_level == (logging.INFO if "--quiet" in command else logging.DEBUG)
-
-    commands.clear()
-    explicit_file = tmp_path / "explicit.lock"
-    explicit_file.write_text("@EXPLICIT\n")
-    do_conda_install(
-        conda=executable,
+    install(
+        conda=str(conda),
         prefix=str(tmp_path / "prefix"),
-        name=None,
-        file=explicit_file,
-        copy=False,
+        lock_file=env_file,
+        copy=True,
+        auth='{"conda.mychannel.cloud": "user:secret"}' if use_auth else None,
     )
-    [(explicit_arguments, _)] = commands
-    assert "--yes" in explicit_arguments
+
+    [(args, passed_content)] = seen
+    passed_path = Path(args[args.index("--file") + 1])
+    assert args[:2] == ["env", "create"]
+    assert "--yes" not in args
+    assert "--copy" not in args
+    assert passed_path.name.endswith((".yml", ".yaml"))
+    if not use_auth and filename.endswith((".yml", ".yaml")):
+        assert passed_path == env_file
+    else:
+        assert not passed_path.exists()
+    expected_host = (
+        "https://user:secret@conda.mychannel.cloud/conda-forge"
+        if use_auth
+        else "https://conda.mychannel.cloud/conda-forge"
+    )
+    assert expected_host in passed_content
+
+
+@pytest.mark.parametrize("bad_content", ["", "not-a-mapping\n", "- channels\n"])
+def test_detect_lockfile_kind_rejects_non_mapping_yaml(
+    tmp_path: Path, bad_content: str
+) -> None:
+    bad_file = tmp_path / "invalid.yml"
+    bad_file.write_text(bad_content, encoding="utf-8")
+    with pytest.raises(conda_lock_module.UnknownLockfileKind):
+        conda_lock_module._detect_lockfile_kind(bad_file)
+
+
+@pytest.mark.parametrize(
+    ("filename", "auth"),
+    [
+        ("environment.yaml", None),
+        ("environment.yml", "{}"),
+        ("ENVIRONMENT.YML", None),
+    ],
+)
+def test_install_env_file_does_not_delete_existing_environment(
+    tmp_path: Path,
+    conda_exe: str,
+    filename: str,
+    auth: str | None,
+    install_lock: object,
+) -> None:
+    if not conda_supports_env(conda_exe):
+        pytest.skip(
+            f"Standalone conda @ '{conda_exe}' does not support environment files."
+        )
+
+    subdir = platform_subdir()
+    channel_dir = tmp_path / "channel"
+    for channel_subdir in (subdir, "noarch"):
+        subdir_path = channel_dir / channel_subdir
+        subdir_path.mkdir(parents=True)
+        (subdir_path / "repodata.json").write_text(
+            json.dumps(
+                {
+                    "info": {"subdir": channel_subdir},
+                    "packages": {},
+                    "packages.conda": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    env_file = tmp_path / filename
+    env_file.write_text(
+        f"# platform: {subdir}\n"
+        "channels:\n"
+        f"  - {channel_dir.as_uri()}\n"
+        "  - nodefaults\n"
+        "dependencies: []\n",
+        encoding="utf-8",
+    )
+
+    prefix = tmp_path / "existing_env"
+    install(
+        conda=str(conda_exe),
+        prefix=str(prefix),
+        lock_file=env_file,
+        auth=auth,
+    )
+    assert (prefix / "conda-meta").is_dir()
+
+    marker = prefix / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+
+    # Most solvers refuse an existing prefix; conda 25.11 installs in place.
+    # Either way, the existing environment contents must never be wiped.
+    with contextlib.suppress(subprocess.CalledProcessError):
+        install(
+            conda=str(conda_exe),
+            prefix=str(prefix),
+            lock_file=env_file,
+            auth=auth,
+        )
+
+    assert marker.is_file()
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert (prefix / "conda-meta").is_dir()
 
 
 @pytest.mark.parametrize(
