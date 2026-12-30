@@ -10,12 +10,11 @@ import threading
 import time
 
 from collections.abc import Iterator, Sequence
-from functools import lru_cache
 from logging import getLogger
 from typing import IO, Any, Literal, TypeAlias
 
 from ensureconda import CondaExecutable, ensure, identify, which
-from ensureconda.api import determine_conda_version, determine_mamba_version
+from ensureconda.api import determine_conda_version
 from packaging.version import Version
 
 from conda_lock.models.channel import Channel
@@ -602,25 +601,14 @@ def get_pkgs_dirs(
     return pkgs_dirs
 
 
-@lru_cache(maxsize=32)
 def mamba_binary_version(conda: PathLike) -> Version | None:
-    """Best-effort version probe of a mamba/micromamba executable.
+    """Version of a mamba or micromamba executable.
 
-    Returns ``None`` when the executable is not mamba-family (e.g.
-    conda) or when the probe fails for any reason. Callers use this
-    to select query commands and known protocol normalization. An unknown
-    version does not authorize normalization of malformed metadata;
-    probe failures themselves return ``None`` rather than raising.
-
-    Parsing is delegated to ensureconda's ``determine_mamba_version``
-    (available since the pinned minimum, ensureconda 1.4.7), which
-    handles mamba 1.x ("mamba 1.5.12\\nconda 24.11.3") and falls back
-    to micromamba-style parsing for mamba 2.x / micromamba ("2.5.0").
+    Returns ``None`` for conda, and when the version cannot be read. Callers
+    use this to select query commands and known protocol normalization. An
+    unknown version does not authorize normalization of malformed metadata.
     """
-    exe_name = pathlib.Path(str(conda)).name.lower()
-    if "mamba" not in exe_name:
+    executable = describe_executable(conda)
+    if executable.flavor not in ("mamba", "micromamba"):
         return None
-    try:
-        return determine_mamba_version(str(conda))
-    except Exception:  # noqa: BLE001 -- leave unknown versions unnormalized
-        return None
+    return executable.version

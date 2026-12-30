@@ -22,6 +22,8 @@ from conda_lock.invoke_conda import (
     _get_channel_flags,
     conda_env_override,
     extract_json_object,
+    is_mamba,
+    is_micromamba,
     mamba_binary_version,
 )
 from conda_lock.models.channel import Channel, normalize_url_with_placeholders
@@ -145,7 +147,7 @@ def _use_unbatched_fallback(
         upgrade = (
             "Upgrade to Mamba 2 or select a current micromamba with "
             "--conda /path/to/micromamba. "
-            if "mamba" in solver.lower()
+            if is_mamba(conda) or is_micromamba(conda)
             else "Enable conda-libmamba-solver >=24.11.0 in the selected Conda installation. "
         )
         raise MetadataConsistencyError(

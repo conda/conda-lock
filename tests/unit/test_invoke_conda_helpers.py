@@ -11,22 +11,27 @@ import pytest
 from conda_lock.invoke_conda import get_pkgs_dirs
 
 
-def test_mamba_version_probe_is_reused_per_executable(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("name", "version_output", "expected"),
+    [
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", "1.5.12"),
+        ("mamba", "2.9.0", "2.9.0"),
+        ("micromamba", "2.10.0", "2.10.0"),
+        # Not recognizable by name.
+        ("mm", "2.10.0", "2.10.0"),
+        ("micromamba", "not a version", None),
+        ("conda", "conda 24.11.3", None),
+    ],
+)
+def test_mamba_binary_version(fake_executable, name, version_output, expected):
     from packaging.version import Version
 
     from conda_lock import invoke_conda
 
-    calls = []
-
-    def version(path):
-        calls.append(path)
-        return Version("2.9")
-
-    monkeypatch.setattr(invoke_conda, "determine_mamba_version", version)
-    for _ in range(2):
-        assert invoke_conda.mamba_binary_version(tmp_path / "mamba") == Version("2.9")
-    assert invoke_conda.mamba_binary_version(tmp_path / "micromamba") == Version("2.9")
-    assert len(calls) == 2
+    executable = fake_executable(name, version_output)
+    assert invoke_conda.mamba_binary_version(executable) == (
+        expected and Version(expected)
+    )
 
 
 @pytest.mark.parametrize(

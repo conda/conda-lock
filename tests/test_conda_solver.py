@@ -168,3 +168,46 @@ def test_get_pkgs_dirs_runs_the_command_of_the_flavor(
         Path("/pkgs")
     ]
     assert commands == [[str(executable), *arguments]]
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "accepts_the_option"),
+    [
+        ("conda", "conda 24.11.3", True),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", True),
+        # mamba 2 and micromamba reject --no-default-packages.
+        ("mamba", "2.9.0", False),
+        ("micromamba", "2.10.0", False),
+        ("mm", "2.10.0", False),
+    ],
+)
+def test_solve_specs_for_arch_disables_default_packages_where_they_exist(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    version_output: str,
+    accepts_the_option: bool,
+) -> None:
+    executable = fake_executable(name, version_output)
+    describe_executable(executable)  # before subprocess is replaced
+
+    class Solved(Exception):
+        pass
+
+    commands = []
+
+    def run(cmd: list[str], **kwargs: Any) -> "subprocess.CompletedProcess[str]":
+        commands.append(cmd)
+        raise Solved
+
+    monkeypatch.setattr(conda_solver.subprocess, "run", run)
+    with pytest.raises(Solved):
+        conda_solver.solve_specs_for_arch(
+            conda=executable,
+            channels=[Channel.from_string("conda-forge")],
+            specs=["zlib"],
+            platform="linux-64",
+        )
+
+    [command] = commands
+    assert ("--no-default-packages" in command) == accepts_the_option

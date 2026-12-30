@@ -303,8 +303,8 @@ def solve_specs_for_arch(
         "--json",
     ]
     version = mamba_binary_version(conda)
-    if "mamba" not in pathlib.Path(conda).name.lower() or (
-        not is_micromamba(conda) and version is not None and version < Version("2")
+    if not (is_mamba(conda) or is_micromamba(conda)) or (
+        is_mamba(conda) and version is not None and version < Version("2")
     ):
         # Conda and Python-based Mamba honor create_default_packages. The C++
         # Mamba executables ignore that setting and reject this option.
@@ -604,7 +604,7 @@ def update_specs_for_arch(
             # unavailable roots and transitive packages can be selected afresh.
             # Omit explicit update targets from the fake prefix too: otherwise
             # Mamba install may keep their old versions instead of updating them.
-            if is_micromamba(conda) or pathlib.Path(conda).name.startswith("mamba"):
+            if is_micromamba(conda) or is_mamba(conda):
                 to_update = list(specs)
             else:
                 # Conda uses the fake prefix's requested-spec history to retain
