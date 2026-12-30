@@ -9,7 +9,6 @@ import threading
 import time
 
 from collections.abc import Iterator, Sequence
-from functools import cache
 from logging import getLogger
 from typing import IO, TypeAlias
 
@@ -29,6 +28,8 @@ MAMBA_ROOT_PREFIX: str | None = None
 
 _TERMINATE_GRACE_SECONDS = 5.0
 
+_IDENTIFIED: dict[str, CondaExecutable] = {}
+
 
 def _ensureconda(
     mamba: bool = False,
@@ -46,10 +47,11 @@ def _ensureconda(
         ]
         if wanted
     ]
-    # Search and install in the order of ensureconda's old API. The version is
-    # probed once, by describe_executable().
-    found = ensure(targets, install="per-target", probe_version=False)
-    return None if found is None else found.path
+    found = ensure(targets, install="per-target")
+    if found is None:
+        return None
+    _IDENTIFIED[os.fspath(found.path)] = found
+    return found.path
 
 
 def _find_executable(conda_executable: PathLike) -> PathLike:
@@ -94,14 +96,18 @@ def determine_conda_executable(
     return candidate
 
 
-@cache
 def _identify(path: str) -> CondaExecutable:
+    cached = _IDENTIFIED.get(path)
+    if cached is not None:
+        return cached
     try:
-        return identify(path)
+        identified = identify(path)
     except ValueError:
         # Neither the file name nor the output of --version says what this is.
         logger.warning("Could not recognize %s; treating it as conda", path)
-        return CondaExecutable(pathlib.Path(path), "conda", None)
+        identified = CondaExecutable(pathlib.Path(path), "conda", None)
+    _IDENTIFIED[path] = identified
+    return identified
 
 
 def describe_executable(conda: PathLike) -> CondaExecutable:

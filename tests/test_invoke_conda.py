@@ -207,27 +207,37 @@ def test_describe_executable_requires_a_program(tmp_path: Path) -> None:
         describe_executable(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["conda", "micromamba", "mm"])
-def test_determine_conda_executable_ignores_the_flavor_of_the_target(
-    fake_executable: Callable[[str, str], Path],
+def test_determine_conda_executable_reuses_ensure_probe(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    name: str,
 ) -> None:
-    """ensure(..., probe_version=False) guesses flavor from the target/filename.
-
-    For example, a micromamba binary named ``conda`` is returned with flavor
-    ``"conda"``, so determine_conda_executable() must identify it via
-    describe_executable().
-    """
-    executable = fake_executable(name, "2.10.0")
-    monkeypatch.setattr(
-        invoke_conda,
-        "ensure",
-        lambda targets, **kwargs: CondaExecutable(executable, "conda", None),
+    """ensure() probes --version once and seeds describe_executable()'s cache."""
+    counter = tmp_path / "count.txt"
+    script = tmp_path / "count_mm.py"
+    script.write_text(
+        "import pathlib\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        "p.write_text(str(int(p.read_text()) + 1 if p.exists() else 1))\n"
+        "print('2.10.0')\n"
     )
-    selected = determine_conda_executable(None, mamba=False, micromamba=False)
-    assert selected == executable
+    if sys.platform == "win32":
+        executable = tmp_path / "micromamba.bat"
+        executable.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n')
+    else:
+        executable = tmp_path / "micromamba"
+        executable.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        executable.chmod(0o755)
+
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.delenv("MAMBA_EXE", raising=False)
+    monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
+    monkeypatch.setenv("PATH", str(executable.parent))
+
+    selected = determine_conda_executable(None, mamba=False, micromamba=True)
+    assert Path(selected) == executable
     assert is_micromamba(selected)
+    assert describe_executable(selected).version == Version("2.10.0")
+    assert counter.read_text() == "1"
 
 
 @pytest.mark.skipif(
@@ -348,21 +358,14 @@ def test_describe_executable_absolute_path_with_deleted_cwd(
         os.chdir(original_cwd)
 
 
-@pytest.mark.parametrize(
-    ("version_output", "flavor"),
-    [
-        ("conda 24.11.3", "conda"),
-        ("2.10.0", "micromamba"),
-    ],
-)
-def test_conda_exe_with_canonical_name_is_selected_and_described_by_what_it_is(
+@pytest.mark.parametrize("name", ["conda", "custom-conda-wrapper"])
+def test_conda_exe_conda_or_wrapper_is_selected_by_version_probe(
     fake_executable: Callable[[str, str], Path],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    version_output: str,
-    flavor: str,
+    name: str,
 ) -> None:
-    executable = fake_executable("conda", version_output)
+    executable = fake_executable(name, "conda 24.11.3")
     monkeypatch.setenv("CONDA_EXE", str(executable))
     monkeypatch.delenv("MAMBA_EXE", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "no-conda-here"))
@@ -370,20 +373,19 @@ def test_conda_exe_with_canonical_name_is_selected_and_described_by_what_it_is(
     assert _ensureconda(conda=True) == executable
     selected = determine_conda_executable(None, mamba=False, micromamba=False)
     assert Path(selected) == executable
-    assert describe_executable(selected).flavor == flavor
-    assert is_micromamba(selected) == (flavor == "micromamba")
+    assert describe_executable(selected).flavor == "conda"
 
 
 @pytest.mark.parametrize(
     ("name", "version_output", "flavor"),
     [
+        ("conda", "2.10.0", "micromamba"),
         ("micromamba", "2.10.0", "micromamba"),
         ("mm", "2.10.0", "micromamba"),
         ("mamba", "mamba 1.5.12\nconda 24.11.3", "mamba"),
-        ("custom-conda-wrapper", "conda 24.11.3", "conda"),
     ],
 )
-def test_conda_exe_with_non_conda_name_is_skipped_unless_explicitly_selected(
+def test_conda_exe_with_mamba_or_micromamba_matches_its_probed_flavor(
     fake_executable: Callable[[str, str], Path],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -397,6 +399,13 @@ def test_conda_exe_with_non_conda_name_is_skipped_unless_explicitly_selected(
     monkeypatch.setenv("PATH", str(tmp_path / "no-conda-here"))
     monkeypatch.setenv("ENSURECONDA_DATA_DIR", str(tmp_path / "no-conda-here"))
     assert _ensureconda(conda=True) is None
+    assert (
+        _ensureconda(
+            mamba=(flavor == "mamba"),
+            micromamba=(flavor == "micromamba"),
+        )
+        == executable
+    )
 
     selected = determine_conda_executable(executable, mamba=False, micromamba=False)
     assert Path(selected) == executable
