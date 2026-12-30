@@ -183,6 +183,18 @@ def do_validate_platform(lockfile: str) -> None:
         )
 
 
+def _quiet_hides_errors(conda: PathLike) -> bool:
+    """Whether --quiet makes the executable silent even when it fails.
+
+    Since 2.9.0 the --quiet option of mamba and micromamba turns off logging,
+    errors included (mamba-org/mamba#4202).
+    """
+    executable = describe_executable(conda)
+    return executable.flavor in ("mamba", "micromamba") and (
+        executable.version is None or executable.version.release >= (2, 9)
+    )
+
+
 def do_conda_install(
     conda: PathLike,
     prefix: "str | None",
@@ -207,17 +219,20 @@ def do_conda_install(
     env_prefix = ["env"] if kind == "env" and not is_micromamba(conda) else []
     copy_arg = ["--copy"] if kind != "env" and copy else []
     yes_arg = ["--yes"] if kind != "env" else []
+    # --quiet keeps progress reports out of the log. Where it would hide the
+    # errors too, log the reports at DEBUG instead.
+    quiet = not _quiet_hides_errors(conda)
 
     additional_args = [
         *env_prefix,
         "create",
-        "--quiet",
+        *(["--quiet"] if quiet else []),
         *copy_arg,
         "--file",
         str(file),
         *yes_arg,
     ]
-    _conda(additional_args)
+    _conda(additional_args, stdout_level=logging.INFO if quiet else logging.DEBUG)
 
     if not pip_requirements:
         return
