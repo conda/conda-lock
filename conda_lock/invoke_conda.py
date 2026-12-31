@@ -289,7 +289,9 @@ def _invoke_conda(
         for line in stdout:
             logging.info(line)
 
-    if any("\ufffd" in line for stream in (stdout, stderr) for line in stream):
+    stdout_shown = p.returncode != 0 or logging.getLogger().isEnabledFor(stdout_level)
+    checked_streams = (stdout, stderr) if stdout_shown else (stderr,)
+    if any("\ufffd" in line for stream in checked_streams for line in stream):
         logger.warning(
             "Output from %s contains replacement characters; "
             "some text may not have been encoded as UTF-8.",

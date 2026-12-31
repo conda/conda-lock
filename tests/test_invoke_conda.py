@@ -27,14 +27,75 @@ from conda_lock.invoke_conda import (
 FAKE_CONDA = Path(__file__).parent / "test-invoke-conda" / "fake_conda.py"
 
 
-def test_non_utf8_output_preserves_command_error(tmp_path, caplog):
+def _replacement_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.name == "conda_lock.invoke_conda"
+        and record.levelno == logging.WARNING
+        and "UTF-8" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    (
+        "stdout_bytes",
+        "stderr_bytes",
+        "expected_stdout",
+        "expected_stderr",
+        "expected_warnings",
+    ),
+    [
+        (
+            b"clean stdout\n",
+            b"clean stderr\n",
+            ("clean stdout",),
+            ("clean stderr",),
+            0,
+        ),
+        (
+            b"start\xff end\n",
+            b"clean stderr\n",
+            ("start\ufffd end",),
+            ("clean stderr",),
+            1,
+        ),
+        (
+            b"clean stdout\n",
+            b"failed\xfe here\n",
+            ("clean stdout",),
+            ("failed\ufffd here",),
+            1,
+        ),
+        (
+            b"start\xff end\nsecond\xfe line\n",
+            b"failed\xfe here\nsecond\xff err\n",
+            ("start\ufffd end", "second\ufffd line"),
+            ("failed\ufffd here", "second\ufffd err"),
+            1,
+        ),
+    ],
+    ids=["clean-streams", "stdout-only", "stderr-only", "both-streams-warn-once"],
+)
+def test_non_utf8_output_preserves_command_error(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    stdout_bytes: bytes,
+    stderr_bytes: bytes,
+    expected_stdout: tuple[str, ...],
+    expected_stderr: tuple[str, ...],
+    expected_warnings: int,
+) -> None:
     script = (
         "import sys; "
-        r"sys.stdout.buffer.write(b'start\xff end\n'); "
-        r"sys.stderr.buffer.write(b'failed\xfe here\n'); "
+        f"sys.stdout.buffer.write({stdout_bytes!r}); sys.stdout.buffer.flush(); "
+        f"sys.stderr.buffer.write({stderr_bytes!r}); sys.stderr.buffer.flush(); "
         "sys.exit(7)"
     )
-    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+    with (
+        caplog.at_level(logging.WARNING, logger="conda_lock.invoke_conda"),
+        pytest.raises(subprocess.CalledProcessError) as exc_info,
+    ):
         _invoke_conda(
             sys.executable,
             prefix=str(tmp_path / "env"),
@@ -44,12 +105,106 @@ def test_non_utf8_output_preserves_command_error(tmp_path, caplog):
         )
 
     assert exc_info.value.returncode == 7
-    assert "start\ufffd end" in exc_info.value.stdout
-    assert "failed\ufffd here" in exc_info.value.stderr
-    assert any(
-        record.levelname == "WARNING" and "UTF-8" in record.getMessage()
-        for record in caplog.records
+    for line in expected_stdout:
+        assert line in exc_info.value.stdout
+    for line in expected_stderr:
+        assert line in exc_info.value.stderr
+    assert len(_replacement_warnings(caplog)) == expected_warnings
+
+
+def test_non_utf8_stdout_drains_large_output_without_hanging(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Exceed OS pipe buffer sizes after an early invalid byte on stdout while
+    # stderr remains open, verifying the stdout reader thread keeps draining.
+    script = (
+        "import sys; "
+        r"sys.stdout.buffer.write(b'bad\xff header\n'); "
+        r"chunk = b'x' * 1024 + b'\n'; "
+        "sys.stdout.buffer.writelines(chunk for _ in range(512)); "
+        r"sys.stdout.buffer.write(b'tail marker\n'); "
+        "sys.stdout.buffer.flush(); "
+        r"sys.stderr.buffer.write(b'stderr after large stdout\n'); "
+        "sys.exit(7)"
     )
+    with (
+        caplog.at_level(logging.WARNING, logger="conda_lock.invoke_conda"),
+        pytest.raises(subprocess.CalledProcessError) as exc_info,
+    ):
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", script],
+            check_call=True,
+        )
+
+    assert exc_info.value.returncode == 7
+    assert "bad\ufffd header" in exc_info.value.stdout
+    assert "tail marker" in exc_info.value.stdout
+    assert "stderr after large stdout" in exc_info.value.stderr
+    assert len(_replacement_warnings(caplog)) == 1
+
+
+def test_non_utf8_hidden_debug_stdout_warns_only_when_shown(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad_stdout_ok = r"import sys; sys.stdout.buffer.write(b'hidden\xff\n')"
+    bad_stderr_ok = r"import sys; sys.stderr.buffer.write(b'shown\xfe\n')"
+    bad_stdout_fail = (
+        r"import sys; sys.stdout.buffer.write(b'replayed\xff\n'); sys.exit(1)"
+    )
+
+    with caplog.at_level(logging.INFO):
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", bad_stdout_ok],
+            check_call=True,
+            stdout_level=logging.DEBUG,
+        )
+        assert _replacement_warnings(caplog) == []
+
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", bad_stderr_ok],
+            check_call=True,
+            stdout_level=logging.DEBUG,
+        )
+        assert len(_replacement_warnings(caplog)) == 1
+        caplog.clear()
+
+        with pytest.raises(subprocess.CalledProcessError):
+            _invoke_conda(
+                sys.executable,
+                prefix=str(tmp_path / "env"),
+                name=None,
+                command_args=["-c", bad_stdout_fail],
+                check_call=True,
+                stdout_level=logging.DEBUG,
+            )
+        assert any(
+            record.name == "root"
+            and record.levelno == logging.INFO
+            and record.getMessage() == "replayed\ufffd"
+            for record in caplog.records
+        )
+        assert len(_replacement_warnings(caplog)) == 1
+        caplog.clear()
+
+    with caplog.at_level(logging.DEBUG):
+        _invoke_conda(
+            sys.executable,
+            prefix=str(tmp_path / "env"),
+            name=None,
+            command_args=["-c", bad_stdout_ok],
+            check_call=True,
+            stdout_level=logging.DEBUG,
+        )
+        assert len(_replacement_warnings(caplog)) == 1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX only")
