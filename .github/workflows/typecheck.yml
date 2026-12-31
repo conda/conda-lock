@@ -51,8 +51,9 @@ jobs:
 
     # Upload logs
     - name: Upload pre-commit log
-      if: always()
+      if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: pre-commit-ty.log
         path: /home/runner/.cache/pre-commit/pre-commit.log
+        if-no-files-found: ignore
