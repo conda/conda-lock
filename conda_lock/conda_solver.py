@@ -11,18 +11,21 @@ import time
 from collections.abc import (
     Generator,
     Iterable,
+    Mapping,
     MutableMapping,
     MutableSequence,
     Sequence,
 )
 from contextlib import contextmanager
+from posixpath import expandvars
 from textwrap import dedent
 from typing import (
     Any,
     Literal,
 )
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from conda_lock.errors import CondaLockError
 from conda_lock.interfaces.vendored_conda import MatchSpec
 from conda_lock.invoke_conda import (
     PathLike,
@@ -162,7 +165,7 @@ def solve_conda(
             url=normalize_url_with_placeholders(action["url"], channels=channels),
             # NB: virtual packages may have no hash
             hash=HashModel(
-                md5=action["md5"] if "md5" in action else "",
+                md5=action.get("md5") or "",
                 sha256=action.get("sha256"),
             ),
         )
@@ -178,31 +181,196 @@ def solve_conda(
     return planned
 
 
-def _get_repodata_record(
-    pkgs_dirs: list[pathlib.Path], dist_name: str
-) -> FetchAction | None:
-    """Get the repodata_record.json of a given distribution from the package cache.
+def _nonempty_str(mapping: Mapping[str, Any], key: str) -> str | None:
+    val = mapping.get(key)
+    return val.strip() if isinstance(val, str) and val.strip() else None
 
-    On rare occasion during the CI tests, conda fails to find a package in the
-    package cache, perhaps because the package is still being processed? Waiting for
-    0.1 seconds seems to solve the issue. Here we allow for a full second to elapse
-    before giving up.
-    """
-    NUM_RETRIES = 10
-    for retry in range(1, NUM_RETRIES + 1):
-        for pkgs_dir in pkgs_dirs:
-            record = pkgs_dir / dist_name / "info" / "repodata_record.json"
-            if record.exists():
-                with open(record) as f:
-                    repodata: FetchAction = json.load(f)
-                return repodata
-        logger.warning(
-            f"Failed to find repodata_record.json for {dist_name}. "
-            f"Retrying in 0.1 seconds ({retry}/{NUM_RETRIES})"
-        )
-        time.sleep(0.1)
-    logger.warning(f"Failed to find repodata_record.json for {dist_name}. Giving up.")
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, str) and bool(item.strip()) for item in value
+    )
+
+
+def _archive_stem(fn: str) -> str | None:
+    for ext in (".tar.bz2", ".conda"):
+        if fn.endswith(ext):
+            return fn[: -len(ext)]
     return None
+
+
+def _extract_digests(mapping: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    md5, sha256 = mapping.get("md5"), mapping.get("sha256")
+    if (md5 is not None and not isinstance(md5, str)) or (
+        sha256 is not None and not isinstance(sha256, str)
+    ):
+        return None
+    md5_str = md5.strip() if isinstance(md5, str) else ""
+    sha256_str = sha256.strip() if isinstance(sha256, str) and sha256.strip() else None
+    return md5_str, sha256_str
+
+
+def _normalize_url_for_compare(url: str) -> str | None:
+    try:
+        split = urlsplit(expandvars(url.strip()))
+        port = split.port
+    except ValueError:
+        return None
+    scheme = split.scheme.lower()
+    segs = [unquote(s) for s in split.path.split("/") if s]
+    if scheme in {"http", "https"}:
+        host = (split.hostname or "").lower()
+        netloc = f"{host}:{port}" if port else host
+        for i, seg in enumerate(segs):
+            if seg == "t" and i + 3 < len(segs):
+                del segs[i : i + 2]
+                break
+    else:
+        netloc = split.netloc
+    norm_path = "/" + "/".join(quote(s, safe="") for s in segs) if segs else ""
+    return urlunsplit((scheme, netloc, norm_path, "", ""))
+
+
+def _validate_repodata_record(record: Any, dist_name: str) -> str | None:
+    if not isinstance(record, Mapping):
+        return "record is not a JSON object"
+    for key in ("name", "version", "url", "fn", "subdir"):
+        if not _nonempty_str(record, key):
+            return f"missing or invalid {key!r}"
+    stem = _archive_stem(record["fn"])
+    if stem is None or unquote(stem) != unquote(dist_name):
+        return f"filename {record['fn']!r} does not match dist_name {dist_name!r}"
+    if "depends" in record and not _is_str_list(record["depends"]):
+        return "invalid 'depends' list"
+    if record.get("constrains") is not None and not _is_str_list(record["constrains"]):
+        return "invalid 'constrains' list"
+    if _extract_digests(record) is None:
+        return "invalid artifact digest"
+    return None
+
+
+def _link_candidate_urls(link: Mapping[str, Any], subdir: str, fn: str) -> list[str]:
+    if link_url := _nonempty_str(link, "url"):
+        return [link_url]
+    if base_url := _nonempty_str(link, "base_url"):
+        base = base_url.rstrip("/")
+        if unquote(base.rsplit("/", 1)[-1]) == unquote(fn):
+            return [base]
+        urls = [f"{base}/{subdir}/{fn}"]
+        if base.endswith(f"/{subdir}"):
+            urls.append(f"{base}/{fn}")
+        return urls
+    return []
+
+
+def _record_matches_link(
+    record: Any,
+    link: Mapping[str, Any],
+    dist_name: str,
+) -> str | None:
+    if err := _validate_repodata_record(record, dist_name):
+        return err
+    if record["name"] != link.get("name") or record["version"] != link.get("version"):
+        return "name/version mismatch with LINK"
+    link_subdir = _nonempty_str(link, "subdir") or _nonempty_str(link, "platform")
+    if link_subdir and record["subdir"] != link_subdir:
+        return f"subdir {record['subdir']!r} != LINK {link_subdir!r}"
+    link_build = _nonempty_str(link, "build") or _nonempty_str(link, "build_string")
+    rec_build = _nonempty_str(record, "build") or _nonempty_str(record, "build_string")
+    if link_build and rec_build and link_build != rec_build:
+        return f"build {rec_build!r} != LINK {link_build!r}"
+    if (
+        type(link.get("build_number")) is int
+        and type(record.get("build_number")) is int
+        and link["build_number"] != record["build_number"]
+    ):
+        return (
+            f"build_number {record['build_number']!r} != LINK {link['build_number']!r}"
+        )
+    fn = record["fn"]
+    if (link_fn := _nonempty_str(link, "fn")) and unquote(link_fn) != unquote(fn):
+        return f"fn {fn!r} != LINK {link_fn!r}"
+
+    matched_digest = False
+    for key in ("sha256", "md5"):
+        if (ld := _nonempty_str(link, key)) and (rd := _nonempty_str(record, key)):
+            if ld.lower() != rd.lower():
+                return f"{key} mismatch with LINK"
+            matched_digest = True
+
+    norm_record_url = _normalize_url_for_compare(record["url"])
+    if norm_record_url is None:
+        return "malformed record url"
+    if raw_candidates := _link_candidate_urls(
+        link, link_subdir or record["subdir"], fn
+    ):
+        link_urls = {
+            u
+            for c in raw_candidates
+            if (u := _normalize_url_for_compare(c)) is not None
+        }
+        if not link_urls:
+            return "malformed LINK url"
+        if norm_record_url not in link_urls:
+            return "url mismatch with LINK"
+    elif not matched_digest:
+        return "LINK lacks url, base_url, and matching artifact digest"
+    return None
+
+
+def _read_repodata_record(
+    pkgs_dirs: Sequence[pathlib.Path],
+    dist_name: str,
+    link: Mapping[str, Any],
+) -> tuple[FetchAction | None, str | None]:
+    """Read and validate repodata_record.json for ``dist_name`` across ``pkgs_dirs``.
+
+    On rare occasion during CI tests, a package is still finishing extraction in
+    the cache; retry up to 10 times at 0.1s intervals before giving up.
+    """
+    if not pkgs_dirs:
+        return None, None
+    num_retries = 10
+    last_rejection: str | None = None
+    for retry in range(1, num_retries + 1):
+        last_rejection = None
+        for pkgs_dir in pkgs_dirs:
+            record_path = pkgs_dir / dist_name / "info" / "repodata_record.json"
+            if not record_path.is_file():
+                continue
+            try:
+                with open(record_path, encoding="utf-8") as f:
+                    raw = json.load(f)
+            except (OSError, ValueError) as exc:
+                last_rejection = f"{record_path}: {type(exc).__name__}"
+                continue
+            if (err := _record_matches_link(raw, link, dist_name)) is not None:
+                last_rejection = f"{record_path}: {err}"
+                continue
+            return (
+                {
+                    **raw,
+                    "depends": list(raw.get("depends") or []),
+                    "md5": (raw.get("md5") or "").strip(),
+                },
+                None,
+            )
+        if retry < num_retries:
+            logger.debug(
+                "Failed to load valid repodata_record.json for %s (%s). "
+                "Retrying in 0.1 seconds (%d/%d)",
+                dist_name,
+                last_rejection or "not found",
+                retry,
+                num_retries,
+            )
+            time.sleep(0.1)
+    logger.warning(
+        "Failed to find valid repodata_record.json for %s (%s). Giving up.",
+        dist_name,
+        last_rejection or "not found",
+    )
+    return None, last_rejection
 
 
 def _get_pkgs_dirs(
@@ -237,6 +405,17 @@ def _get_pkgs_dirs(
     return pkgs_dirs
 
 
+def _dist_name_from_link(link_action: Mapping[str, Any]) -> str:
+    if dist_name := _nonempty_str(link_action, "dist_name"):
+        return dist_name
+    if "fn" in link_action:
+        fn = str(link_action["fn"])
+        if stem := _archive_stem(fn):
+            return stem
+        raise ValueError(f"Unknown filename format: {fn}")
+    raise ValueError(f"Unable to extract the dist_name from {link_action}.")
+
+
 def _reconstruct_fetch_actions(
     conda: PathLike,
     platform: str,
@@ -248,39 +427,37 @@ def _reconstruct_fetch_actions(
     that have only a LINK action, and use it to synthesize a corresponding FETCH action
     with the metadata we need to extract for the package plan.
     """
-    if "LINK" not in dry_run_install["actions"]:
-        dry_run_install["actions"]["LINK"] = []
-    if "FETCH" not in dry_run_install["actions"]:
-        dry_run_install["actions"]["FETCH"] = []
+    actions = dry_run_install["actions"]
+    if "LINK" not in actions:
+        actions["LINK"] = []
+    if "FETCH" not in actions:
+        actions["FETCH"] = []
 
-    link_actions = {p["name"]: p for p in dry_run_install["actions"]["LINK"]}
-    fetch_actions = {p["name"]: p for p in dry_run_install["actions"]["FETCH"]}
-    link_only_names = set(link_actions.keys()).difference(fetch_actions.keys())
-    if link_only_names:
-        pkgs_dirs = _get_pkgs_dirs(conda=conda, platform=platform)
-    else:
-        pkgs_dirs = []
+    link_actions = {p["name"]: p for p in actions["LINK"]}
+    fetch_actions = {p["name"]: p for p in actions["FETCH"]}
+    link_only_names = [
+        name
+        for name in link_actions
+        if name not in fetch_actions and not name.startswith("__")
+    ]
 
+    pkgs_dirs: list[pathlib.Path] | None = None
     for link_pkg_name in link_only_names:
         link_action = link_actions[link_pkg_name]
-        if "dist_name" in link_action:
-            dist_name = link_action["dist_name"]
-        elif "fn" in link_action:
-            dist_name = str(link_action["fn"])
-            if dist_name.endswith(".tar.bz2"):
-                dist_name = dist_name[:-8]
-            elif dist_name.endswith(".conda"):
-                dist_name = dist_name[:-6]
-            else:
-                raise ValueError(f"Unknown filename format: {dist_name}")
-        else:
-            raise ValueError(f"Unable to extract the dist_name from {link_action}.")
-        repodata = _get_repodata_record(pkgs_dirs, dist_name)
+        dist_name = _dist_name_from_link(link_action)
+        if pkgs_dirs is None:
+            pkgs_dirs = _get_pkgs_dirs(conda=conda, platform=platform)
+        repodata, rejection = _read_repodata_record(pkgs_dirs, dist_name, link_action)
         if repodata is None:
+            if rejection is not None:
+                raise CondaLockError(
+                    f"Cached repodata_record.json for '{dist_name}' in pkgs_dirs "
+                    f"{pkgs_dirs} is invalid or does not match solver LINK: {rejection}"
+                )
             raise FileNotFoundError(
                 f"Distribution '{dist_name}' not found in pkgs_dirs {pkgs_dirs}"
             )
-        dry_run_install["actions"]["FETCH"].append(repodata)
+        actions["FETCH"].append(repodata)
     return dry_run_install
 
 
@@ -502,6 +679,10 @@ def update_specs_for_arch(
 
         if "actions" not in dryrun_install:
             dryrun_install["actions"] = {"LINK": [], "FETCH": []}
+        if "LINK" not in dryrun_install["actions"]:
+            dryrun_install["actions"]["LINK"] = []
+        if "FETCH" not in dryrun_install["actions"]:
+            dryrun_install["actions"]["FETCH"] = []
 
         updated = {entry["name"]: entry for entry in dryrun_install["actions"]["LINK"]}
         for package in set(installed).difference(updated):
