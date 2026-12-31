@@ -22,7 +22,7 @@ build-backend = "poetry.masonry.api"
 
 [tool.conda-lock]
 channels = [
-    'defaults'
+    'conda-forge'
 ]
 
 [tool.conda-lock.dependencies]

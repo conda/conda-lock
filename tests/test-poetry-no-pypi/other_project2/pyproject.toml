@@ -23,7 +23,7 @@ build-backend = "poetry.masonry.api"
 [tool.conda-lock]
 allow-pypi-requests = true
 channels = [
-    'defaults'
+    'conda-forge'
 ]
 
 [tool.conda-lock.dependencies]
