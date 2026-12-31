@@ -200,8 +200,8 @@ jobs:
       - uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
         with:
           run-post: "false" # No conda package cache is saved on these disposable runners.
-          auto-activate-base: true
-          python-version: ${{ matrix.python-version }}
+          activate-environment: ""
+          auto-activate: false
       - name: Download lockfiles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
