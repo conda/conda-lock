@@ -17,6 +17,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import contextmanager
+from functools import cache
 from posixpath import expandvars
 from textwrap import dedent
 from typing import (
@@ -26,6 +27,9 @@ from typing import (
 )
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from ensureconda.api import determine_conda_version
+from packaging.version import Version
+
 from conda_lock.errors import CondaLockError
 from conda_lock.interfaces.vendored_conda import MatchSpec
 from conda_lock.invoke_conda import (
@@ -33,6 +37,7 @@ from conda_lock.invoke_conda import (
     _get_conda_flags,
     conda_env_override,
     conda_pkgs_dir,
+    describe_executable,
     is_mamba,
     is_micromamba,
 )
@@ -534,6 +539,28 @@ def _reconstruct_fetch_actions(
     return dry_run_install
 
 
+@cache
+def _has_bundled_conda(path: pathlib.Path) -> bool:
+    try:
+        return determine_conda_version(path) != Version("0.0.0")
+    except (ValueError, UnicodeDecodeError):
+        return False
+
+
+def _accepts_no_default_packages(conda: PathLike) -> bool:
+    """Whether ``create`` accepts ``--no-default-packages``."""
+    executable = describe_executable(conda)
+    if executable.flavor in ("conda", "conda_standalone"):
+        return True
+    if (
+        executable.flavor == "mamba"
+        and executable.version is not None
+        and executable.version.major < 2
+    ):
+        return _has_bundled_conda(executable.path)
+    return False
+
+
 def solve_specs_for_arch(
     conda: PathLike,
     channels: Sequence[Channel],
@@ -563,6 +590,8 @@ def solve_specs_for_arch(
         "--dry-run",
         "--json",
     ]
+    if _accepts_no_default_packages(conda):
+        args.append("--no-default-packages")
     args.extend(_get_conda_flags(channels=channels, platform=platform))
     args.extend(specs)
     logger.info("%s using specs %s", platform, specs)

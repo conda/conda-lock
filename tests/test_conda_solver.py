@@ -4,7 +4,9 @@ import http.server
 import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 
@@ -1328,3 +1330,135 @@ def test_solve_specs_for_arch_prints_extracted_error_on_failure(
         in header_before_proc_dump
     )
     assert "nothing provides foo >=9" in header_before_proc_dump
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "expects_flag"),
+    [
+        ("conda", "conda 24.11.3", True),
+        ("conda", "conda 0.0.0.dev0+placeholder", True),
+        ("conda", "1.5.12", False),
+        ("conda", "2.10.0", False),
+        ("conda-standalone", "conda 24.11.3", True),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", True),
+        ("mamba", "mamba 2.10.0\nconda 24.11.3", False),
+        ("mamba", "mamba 1.5.12\nconda not-a-version", False),
+        ("py-solver", "mamba 1.5.12\nconda 24.11.3", True),
+        ("mamba", "0.8.2", False),
+        ("mamba", "1.5.12", False),
+        ("mamba", "2.0.0rc4", False),
+        ("mamba", "2.10.0", False),
+        ("mamba", "unparseable", False),
+        ("micromamba", "0.8.2", False),
+        ("micromamba", "1.5.12", False),
+        ("micromamba", "2.10.0", False),
+        ("mamba2", "2.10.0", False),
+    ],
+)
+def test_solve_specs_for_arch_no_default_packages_by_flavor(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    version_output: str,
+    expects_flag: bool,
+) -> None:
+    executable = fake_executable(name, version_output)
+    describe_executable(executable)
+    real_run = subprocess.run
+    commands: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: Any) -> Any:
+        if "--version" in cmd:
+            return real_run(cmd, **kwargs)
+        commands.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"actions": {"LINK": [], "FETCH": []}}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(conda_solver.subprocess, "run", run)
+    conda_solver.solve_specs_for_arch(
+        conda=executable,
+        channels=[Channel.from_string("conda-forge")],
+        specs=["zlib"],
+        platform="linux-64",
+    )
+    assert ("--no-default-packages" in commands[0]) is expects_flag
+
+
+def test_live_create_ignores_condarc_default_packages(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = platform_subdir()
+    _isolate_solver_env(
+        tmp_path,
+        monkeypatch,
+        condarc_text=(
+            "channels: []\n"
+            "create_default_packages:\n"
+            "  - leaf=1.0\n"
+            "  - conflicting-default\n"
+            "  - unrequested-default\n"
+        ),
+    )
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0", "depends": ["leaf >=1"]},
+            {"name": "leaf", "version": "1.0"},
+            {"name": "leaf", "version": "2.0"},
+            {"name": "conflicting-default", "version": "1.0"},
+            {"name": "unrequested-default", "version": "1.0"},
+        ],
+    )
+    for repodata_name in ("repodata.json", "current_repodata.json"):
+        rp = ch_dir / native / repodata_name
+        data = json.loads(rp.read_text(encoding="utf-8"))
+        data["packages"]["conflicting-default-1.0-0.tar.bz2"]["constrains"] = [
+            "root <0"
+        ]
+        rp.write_text(json.dumps(data), encoding="utf-8")
+
+    channel = Channel.from_string(ch_dir.as_uri())
+    planned = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={"root": VersionedDependency(name="root", version="*")},
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert set(planned) == {"root", "leaf"}
+    assert planned["leaf"].version == "2.0"
+
+    # Also verify a micromamba binary copied under the filename 'mamba' is not
+    # sent --no-default-packages (which CLI11 rejects with exit status 109).
+    info = describe_executable(conda_exe)
+    if info.flavor == "micromamba":
+        renamed_dir = tmp_path / "renamed"
+        renamed_dir.mkdir()
+        renamed_mamba = renamed_dir / (
+            "mamba.exe" if sys.platform == "win32" else "mamba"
+        )
+        shutil.copy2(info.path, renamed_mamba)
+        cache_renamed = tmp_path / "pkgs_cache_renamed"
+        cache_renamed.mkdir()
+        monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(cache_renamed))
+        renamed_planned = conda_solver.solve_conda(
+            conda=renamed_mamba,
+            specs={"root": VersionedDependency(name="root", version="*")},
+            locked={},
+            update=[],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+        assert set(renamed_planned) == {"root", "leaf"}
+        assert renamed_planned["leaf"].version == "2.0"
