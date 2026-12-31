@@ -15,11 +15,11 @@
 version: 1
 metadata:
   content_hash:
-    linux-64: 6e00a24e75173c3b0f0add6b7798974450203a43954466e405bfb96e86c6f9d4
-    osx-64: 41ce4f9318819e231ed18d5324d89edf1defc1a752ca76814f2cfbbd7ba19723
-    osx-arm64: 617667cf2e3d250d73bccfe96e25f7e92334e03b08f7d3b05ca47e942fc90572
-    win-64: 2401b0fc22d1624e5d5686aa129f21ea87b4335effd2558d7cb37e4192ce16ff
-    linux-aarch64: 9ebecc7b5f209444f35193d02285742c2a03fee60f0bea9eec147e2fc713ea81
+    linux-64: 7434093a9a8cad629230f0d962d03564d68a753e0888dfb1168655ef88f4880c
+    osx-64: ce9beea4c93d85a3367e58abff250ad1d01e1bc41403df3503a032d640dd95ac
+    osx-arm64: 52686b2bc3510ddcfc6bfd5eef710d360879baa30606874ba04ad9ef1048200b
+    win-64: bcee1929f9be3dcec58914246a389f26d773d94b2ae965b22281f6dc5867f652
+    linux-aarch64: b9a873e61a0b8c6987a7608a5f13ab11f8e1bdbd56014c7f86ed55ee8acf4e87
   channels:
   - url: conda-forge
     used_env_vars: []
@@ -1145,203 +1145,203 @@ package:
   category: dev
   optional: true
 - name: ca-certificates
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: linux-64
   dependencies:
     __unix: ''
-  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.10.23-hbd8a1cb_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   hash:
-    md5: 3fd02989038a1e1cee627c14c2d73f29
-    sha256: 95619b9c1184be7175392eeb0ee7eeb5ccf25d280951f4225f2d62e725790be3
+    md5: 05f63e1cbcb57e737619f989a2b8c8b3
+    sha256: 8c104262bf331b14478e36c6cedd63b558d4b7ff96f218742a91878353edeed1
   category: main
   optional: false
 - name: ca-certificates
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: linux-aarch64
   dependencies:
     __unix: ''
-  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.10.23-hbd8a1cb_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   hash:
-    md5: 3fd02989038a1e1cee627c14c2d73f29
-    sha256: 95619b9c1184be7175392eeb0ee7eeb5ccf25d280951f4225f2d62e725790be3
+    md5: 05f63e1cbcb57e737619f989a2b8c8b3
+    sha256: 8c104262bf331b14478e36c6cedd63b558d4b7ff96f218742a91878353edeed1
   category: main
   optional: false
 - name: ca-certificates
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: osx-64
   dependencies:
     __unix: ''
-  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.10.23-hbd8a1cb_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   hash:
-    md5: 3fd02989038a1e1cee627c14c2d73f29
-    sha256: 95619b9c1184be7175392eeb0ee7eeb5ccf25d280951f4225f2d62e725790be3
+    md5: 05f63e1cbcb57e737619f989a2b8c8b3
+    sha256: 8c104262bf331b14478e36c6cedd63b558d4b7ff96f218742a91878353edeed1
   category: main
   optional: false
 - name: ca-certificates
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: osx-arm64
   dependencies:
     __unix: ''
-  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.10.23-hbd8a1cb_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   hash:
-    md5: 3fd02989038a1e1cee627c14c2d73f29
-    sha256: 95619b9c1184be7175392eeb0ee7eeb5ccf25d280951f4225f2d62e725790be3
+    md5: 05f63e1cbcb57e737619f989a2b8c8b3
+    sha256: 8c104262bf331b14478e36c6cedd63b558d4b7ff96f218742a91878353edeed1
   category: main
   optional: false
 - name: ca-certificates
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: win-64
   dependencies:
     __win: ''
-  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.10.23-h4c7d964_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-h4c7d964_0.conda
   hash:
-    md5: ea9dc39dcd2815202749c1e5bc2a8973
-    sha256: f1d280d2618de987204102090e83733089c092dc2dd45686fd3dcbe809034f6a
+    md5: b2198f236b3c75a75814abbac27f687c
+    sha256: 9e92b9ee484d3042c22db7d6b731f57e821c96f793c05531b37fd714c6041d48
   category: main
   optional: false
 - name: cachecontrol
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: linux-64
   dependencies:
     msgpack-python: '>=0.5.2,<2.0.0'
-    python: '>=3.10'
+    python: '>=3.11'
     requests: '>=2.16.0'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.14.4-pyha770c72_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.15.0-pyh5ded981_0.conda
   hash:
-    md5: 13bdbb9b693b29134c56a9a00c23de41
-    sha256: cca3a26282a5bc37a10afb1aa2006a21c45033cbc4ff012f9501f56f2a115c12
+    md5: 7066d17d723482da62eece471190ac63
+    sha256: 021037b1940e53af71efaefa2d5101498de1825124c72538d7c812a6d790f784
   category: main
   optional: false
 - name: cachecontrol
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: linux-aarch64
   dependencies:
     msgpack-python: '>=0.5.2,<2.0.0'
-    python: '>=3.10'
+    python: '>=3.11'
     requests: '>=2.16.0'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.14.4-pyha770c72_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.15.0-pyh5ded981_0.conda
   hash:
-    md5: 13bdbb9b693b29134c56a9a00c23de41
-    sha256: cca3a26282a5bc37a10afb1aa2006a21c45033cbc4ff012f9501f56f2a115c12
+    md5: 7066d17d723482da62eece471190ac63
+    sha256: 021037b1940e53af71efaefa2d5101498de1825124c72538d7c812a6d790f784
   category: main
   optional: false
 - name: cachecontrol
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: osx-64
   dependencies:
     msgpack-python: '>=0.5.2,<2.0.0'
-    python: '>=3.10'
+    python: '>=3.11'
     requests: '>=2.16.0'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.14.4-pyha770c72_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.15.0-pyh5ded981_0.conda
   hash:
-    md5: 13bdbb9b693b29134c56a9a00c23de41
-    sha256: cca3a26282a5bc37a10afb1aa2006a21c45033cbc4ff012f9501f56f2a115c12
+    md5: 7066d17d723482da62eece471190ac63
+    sha256: 021037b1940e53af71efaefa2d5101498de1825124c72538d7c812a6d790f784
   category: main
   optional: false
 - name: cachecontrol
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: osx-arm64
   dependencies:
     msgpack-python: '>=0.5.2,<2.0.0'
-    python: '>=3.10'
+    python: '>=3.11'
     requests: '>=2.16.0'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.14.4-pyha770c72_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.15.0-pyh5ded981_0.conda
   hash:
-    md5: 13bdbb9b693b29134c56a9a00c23de41
-    sha256: cca3a26282a5bc37a10afb1aa2006a21c45033cbc4ff012f9501f56f2a115c12
+    md5: 7066d17d723482da62eece471190ac63
+    sha256: 021037b1940e53af71efaefa2d5101498de1825124c72538d7c812a6d790f784
   category: main
   optional: false
 - name: cachecontrol
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: win-64
   dependencies:
     msgpack-python: '>=0.5.2,<2.0.0'
-    python: '>=3.10'
+    python: '>=3.11'
     requests: '>=2.16.0'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.14.4-pyha770c72_0.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-0.15.0-pyh5ded981_0.conda
   hash:
-    md5: 13bdbb9b693b29134c56a9a00c23de41
-    sha256: cca3a26282a5bc37a10afb1aa2006a21c45033cbc4ff012f9501f56f2a115c12
+    md5: 7066d17d723482da62eece471190ac63
+    sha256: 021037b1940e53af71efaefa2d5101498de1825124c72538d7c812a6d790f784
   category: main
   optional: false
 - name: cachecontrol-with-filecache
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: linux-64
   dependencies:
-    cachecontrol: 0.14.4
+    cachecontrol: ==0.15.0
     filelock: '>=3.8.0'
-    python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.14.4-pyhd8ed1ab_0.conda
+    python: '>=3.11'
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.15.0-pyhc367140_0.conda
   hash:
-    md5: 41a7966424a8733b11410216d9a47227
-    sha256: becb375d64ebda9f9ed030d529b22da21030401d0dbaee62a208e60fca9c4587
+    md5: 63ccc5e1e9e579e2650947d6ed00bbdf
+    sha256: c3129907f0a6791adb6f5149af72e6b60542e356589c39d97232946dfae4d5bc
   category: main
   optional: false
 - name: cachecontrol-with-filecache
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: linux-aarch64
   dependencies:
-    cachecontrol: 0.14.4
+    cachecontrol: ==0.15.0
     filelock: '>=3.8.0'
-    python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.14.4-pyhd8ed1ab_0.conda
+    python: '>=3.11'
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.15.0-pyhc367140_0.conda
   hash:
-    md5: 41a7966424a8733b11410216d9a47227
-    sha256: becb375d64ebda9f9ed030d529b22da21030401d0dbaee62a208e60fca9c4587
+    md5: 63ccc5e1e9e579e2650947d6ed00bbdf
+    sha256: c3129907f0a6791adb6f5149af72e6b60542e356589c39d97232946dfae4d5bc
   category: main
   optional: false
 - name: cachecontrol-with-filecache
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: osx-64
   dependencies:
-    cachecontrol: 0.14.4
+    cachecontrol: ==0.15.0
     filelock: '>=3.8.0'
-    python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.14.4-pyhd8ed1ab_0.conda
+    python: '>=3.11'
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.15.0-pyhc367140_0.conda
   hash:
-    md5: 41a7966424a8733b11410216d9a47227
-    sha256: becb375d64ebda9f9ed030d529b22da21030401d0dbaee62a208e60fca9c4587
+    md5: 63ccc5e1e9e579e2650947d6ed00bbdf
+    sha256: c3129907f0a6791adb6f5149af72e6b60542e356589c39d97232946dfae4d5bc
   category: main
   optional: false
 - name: cachecontrol-with-filecache
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: osx-arm64
   dependencies:
-    cachecontrol: 0.14.4
+    cachecontrol: ==0.15.0
     filelock: '>=3.8.0'
-    python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.14.4-pyhd8ed1ab_0.conda
+    python: '>=3.11'
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.15.0-pyhc367140_0.conda
   hash:
-    md5: 41a7966424a8733b11410216d9a47227
-    sha256: becb375d64ebda9f9ed030d529b22da21030401d0dbaee62a208e60fca9c4587
+    md5: 63ccc5e1e9e579e2650947d6ed00bbdf
+    sha256: c3129907f0a6791adb6f5149af72e6b60542e356589c39d97232946dfae4d5bc
   category: main
   optional: false
 - name: cachecontrol-with-filecache
-  version: 0.14.4
+  version: 0.15.0
   manager: conda
   platform: win-64
   dependencies:
-    cachecontrol: 0.14.4
+    cachecontrol: ==0.15.0
     filelock: '>=3.8.0'
-    python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.14.4-pyhd8ed1ab_0.conda
+    python: '>=3.11'
+  url: https://conda.anaconda.org/conda-forge/noarch/cachecontrol-with-filecache-0.15.0-pyhc367140_0.conda
   hash:
-    md5: 41a7966424a8733b11410216d9a47227
-    sha256: becb375d64ebda9f9ed030d529b22da21030401d0dbaee62a208e60fca9c4587
+    md5: 63ccc5e1e9e579e2650947d6ed00bbdf
+    sha256: c3129907f0a6791adb6f5149af72e6b60542e356589c39d97232946dfae4d5bc
   category: main
   optional: false
 - name: cached-property
@@ -1465,68 +1465,68 @@ package:
   category: dev
   optional: true
 - name: certifi
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: linux-64
   dependencies:
-    ca-certificates: '>=2026.10.23'
+    ca-certificates: '>=2026.11.20'
     python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.10.23-pyhd8ed1ab_3.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.11.20-pyhd8ed1ab_0.conda
   hash:
-    md5: 6e761a5c8fd92be3a9fec46ade31b481
-    sha256: e17d21d2f133cae8eede0eef5a8acfa076b1999d00f11e714e1d18c2c8fd02c6
+    md5: b2f5cabdd5426f1f88a3efe00cde8909
+    sha256: 60d65913b729133a61c3dd0497155703d7549ee0032e845757629f7c364d28fd
   category: main
   optional: false
 - name: certifi
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: linux-aarch64
   dependencies:
-    ca-certificates: '>=2026.10.23'
+    ca-certificates: '>=2026.11.20'
     python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.10.23-pyhd8ed1ab_3.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.11.20-pyhd8ed1ab_0.conda
   hash:
-    md5: 6e761a5c8fd92be3a9fec46ade31b481
-    sha256: e17d21d2f133cae8eede0eef5a8acfa076b1999d00f11e714e1d18c2c8fd02c6
+    md5: b2f5cabdd5426f1f88a3efe00cde8909
+    sha256: 60d65913b729133a61c3dd0497155703d7549ee0032e845757629f7c364d28fd
   category: main
   optional: false
 - name: certifi
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: osx-64
   dependencies:
-    ca-certificates: '>=2026.10.23'
+    ca-certificates: '>=2026.11.20'
     python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.10.23-pyhd8ed1ab_3.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.11.20-pyhd8ed1ab_0.conda
   hash:
-    md5: 6e761a5c8fd92be3a9fec46ade31b481
-    sha256: e17d21d2f133cae8eede0eef5a8acfa076b1999d00f11e714e1d18c2c8fd02c6
+    md5: b2f5cabdd5426f1f88a3efe00cde8909
+    sha256: 60d65913b729133a61c3dd0497155703d7549ee0032e845757629f7c364d28fd
   category: main
   optional: false
 - name: certifi
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: osx-arm64
   dependencies:
-    ca-certificates: '>=2026.10.23'
+    ca-certificates: '>=2026.11.20'
     python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.10.23-pyhd8ed1ab_3.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.11.20-pyhd8ed1ab_0.conda
   hash:
-    md5: 6e761a5c8fd92be3a9fec46ade31b481
-    sha256: e17d21d2f133cae8eede0eef5a8acfa076b1999d00f11e714e1d18c2c8fd02c6
+    md5: b2f5cabdd5426f1f88a3efe00cde8909
+    sha256: 60d65913b729133a61c3dd0497155703d7549ee0032e845757629f7c364d28fd
   category: main
   optional: false
 - name: certifi
-  version: 2026.10.23
+  version: 2026.11.20
   manager: conda
   platform: win-64
   dependencies:
-    ca-certificates: '>=2026.10.23'
+    ca-certificates: '>=2026.11.20'
     python: '>=3.10'
-  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.10.23-pyhd8ed1ab_3.conda
+  url: https://conda.anaconda.org/conda-forge/noarch/certifi-2026.11.20-pyhd8ed1ab_0.conda
   hash:
-    md5: 6e761a5c8fd92be3a9fec46ade31b481
-    sha256: e17d21d2f133cae8eede0eef5a8acfa076b1999d00f11e714e1d18c2c8fd02c6
+    md5: b2f5cabdd5426f1f88a3efe00cde8909
+    sha256: 60d65913b729133a61c3dd0497155703d7549ee0032e845757629f7c364d28fd
   category: main
   optional: false
 - name: cffi
