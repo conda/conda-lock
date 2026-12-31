@@ -166,14 +166,21 @@ jobs:
           path: lockfiles
       - name: Install GDAL with conda-lock
         run: |
-          if [ "$RUNNER_OS" == "macOS" ]; then
-            # Copy instead of hardlinking from the package cache on macOS; see
-            # the comment in install-gdal-with-micromamba above.
-            export CONDA_ALWAYS_COPY=true
-          fi
           conda-lock install --log-level=DEBUG -n gdal-test-cl-lock lockfiles/conda-lock.yml
           conda-lock install --log-level=DEBUG -n gdal-test-cl-explicit lockfiles/conda-*.lock
           conda-lock install --log-level=DEBUG -n gdal-test-cl-env lockfiles/conda-*.lock.yml
+
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            # Replace package-cache hardlinks in bin/ with APFS clones so dyld's
+            # inode-based fsgetpath resolves launched executables to the
+            # environment rather than the cache, without copying whole prefixes;
+            # see the comment in install-gdal-with-micromamba above.
+            for env in gdal-test-cl-lock gdal-test-cl-explicit gdal-test-cl-env; do
+              /usr/bin/find "$CONDA/envs/$env/bin" -maxdepth 1 -type f -links +1 \
+                -exec /bin/sh -e -c 'for f do /bin/cp -cp "$f" "$f.tmp.$$" && /bin/mv -f "$f.tmp.$$" "$f"; done' _ {} +
+              test -z "$(/usr/bin/find "$CONDA/envs/$env/bin" -maxdepth 1 -type f -links +1 -print -quit)"
+            done
+          fi
 
           conda list -n gdal-test-cl-lock
           conda run -n gdal-test-cl-lock gdalinfo --version
@@ -213,11 +220,6 @@ jobs:
           path: lockfiles
       - name: Install GDAL with conda
         run: |
-          if [ "$RUNNER_OS" == "macOS" ]; then
-            # Copy instead of hardlinking from the package cache on macOS; see
-            # the comment in install-gdal-with-micromamba above.
-            export CONDA_ALWAYS_COPY=true
-          fi
           # conda doesn't recognize the unified lockfile format conda-lock.yml, so skip it.
 
           # conda requires explicit lockfiles have a .txt extension
@@ -225,6 +227,18 @@ jobs:
 
           conda create -n gdal-test-c-explicit -c conda-forge --file lockfiles/explicit.txt
           conda env create -n gdal-test-c-env --file lockfiles/conda-*.lock.yml
+
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            # Replace package-cache hardlinks in bin/ with APFS clones so dyld's
+            # inode-based fsgetpath resolves launched executables to the
+            # environment rather than the cache, without copying whole prefixes;
+            # see the comment in install-gdal-with-micromamba above.
+            for env in gdal-test-c-explicit gdal-test-c-env; do
+              /usr/bin/find "$CONDA/envs/$env/bin" -maxdepth 1 -type f -links +1 \
+                -exec /bin/sh -e -c 'for f do /bin/cp -cp "$f" "$f.tmp.$$" && /bin/mv -f "$f.tmp.$$" "$f"; done' _ {} +
+              test -z "$(/usr/bin/find "$CONDA/envs/$env/bin" -maxdepth 1 -type f -links +1 -print -quit)"
+            done
+          fi
 
           conda run -n gdal-test-c-explicit gdalinfo --version
           conda run -n gdal-test-c-env gdalinfo --version
