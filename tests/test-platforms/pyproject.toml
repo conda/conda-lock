@@ -1,5 +1,5 @@
 [tool.conda-lock]
 channels = [
-    'defaults'
+    'conda-forge'
 ]
 platforms = ['none', 'such']

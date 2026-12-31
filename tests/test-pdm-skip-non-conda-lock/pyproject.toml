@@ -19,7 +19,7 @@ test = [
 
 [tool.conda-lock]
 channels = [
-  "defaults",
+  "conda-forge",
 ]
 skip-non-conda-lock = true
 

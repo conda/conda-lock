@@ -18,7 +18,7 @@ test = [
 
 [tool.conda-lock]
 channels = [
-  "defaults",
+  "conda-forge",
 ]
 
 [tool.conda-lock.dependencies]

@@ -488,9 +488,7 @@ def test_parse_environment_file(gdal_environment: Path):
         in res.dependencies[plat]
         for plat in DEFAULT_PLATFORMS
     )
-    assert all(
-        Channel.from_string(x) in res.channels for x in ["conda-forge", "defaults"]
-    )
+    assert res.channels == [Channel.from_string("conda-forge")]
 
 
 def test_parse_environment_file_with_pip(pip_environment: Path):
@@ -821,7 +819,7 @@ def test_parse_poetry(poetry_pyproject_toml: Path):
     assert specs["tomlkit"].version == ">=0.7.0,<1.0.0"
     assert specs["tomlkit"].category == "tomlkit"
 
-    assert res.channels == [Channel.from_string("defaults")]
+    assert res.channels == [Channel.from_string("conda-forge")]
 
 
 def test_parse_poetry_default_pip(poetry_pyproject_toml_default_pip: Path):
@@ -1009,7 +1007,7 @@ def test_parse_flit(flit_pyproject_toml: Path):
 
     assert specs["toml"].manager == "pip"
 
-    assert res.channels == [Channel.from_string("defaults")]
+    assert res.channels == [Channel.from_string("conda-forge")]
 
 
 def test_parse_flit_default_pip(flit_pyproject_toml_default_pip: Path):
@@ -1078,7 +1076,7 @@ def test_parse_pdm(pdm_pyproject_toml: Path):
     assert specs["pytest"].version == ">=5.1.0"
     assert specs["pytest"].category == "dev"
     # Conda channels
-    assert res.channels == [Channel.from_string("defaults")]
+    assert res.channels == [Channel.from_string("conda-forge")]
 
 
 def test_parse_pdm_default_pip(pdm_pyproject_toml_default_pip: Path):
@@ -1276,9 +1274,9 @@ def test_run_lock_with_input_metadata(
     assert inputs_metadata is not None, "Inputs Metadata was None"
     print(inputs_metadata)
     assert (
-        inputs_metadata["environment.yml"].md5 == "5473161eb8500056d793df7ac720a36f"
+        inputs_metadata["environment.yml"].md5 == "075189594f56a394b33b220e286fc80a"
     ), "Input md5 didn't match expectation"
-    expected_shasum = "1177fb37f73bebd39bba9e504cb03495136b1961126475a5839da2e878b2afda"
+    expected_shasum = "da8016806a08431951205432320ad22eec0811938e24d7505885c39ebd527477"
     assert inputs_metadata["environment.yml"].sha256 == expected_shasum, (
         "Input shasum didn't match expectation"
     )

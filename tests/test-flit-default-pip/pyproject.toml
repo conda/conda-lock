@@ -21,7 +21,7 @@ build-backend = "flit_core.buildapi"
 
 [tool.conda-lock]
 channels = [
-    'defaults'
+    'conda-forge'
 ]
 default-non-conda-source = "pip"
 

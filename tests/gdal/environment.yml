@@ -1,6 +1,6 @@
 channels:
   - conda-forge
-  - defaults
+  - nodefaults
 dependencies:
   # purposefully using a badly formatted environment.yaml here
   - python >= 3.8, < 3.9

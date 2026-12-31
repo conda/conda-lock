@@ -20,7 +20,7 @@ build-backend = "flit_core.buildapi"
 
 [tool.conda-lock]
 channels = [
-    'defaults'
+    'conda-forge'
 ]
 
 [tool.conda-lock.dependencies]
