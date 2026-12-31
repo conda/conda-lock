@@ -22,6 +22,7 @@ from textwrap import dedent
 from typing import (
     Any,
     Literal,
+    cast,
 )
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -208,6 +209,34 @@ def _extract_digests(mapping: Mapping[str, Any]) -> tuple[str, str | None] | Non
     md5_str = md5.strip() if isinstance(md5, str) else ""
     sha256_str = sha256.strip() if isinstance(sha256, str) and sha256.strip() else None
     return md5_str, sha256_str
+
+
+def _link_action_as_fetch(link: Mapping[str, Any]) -> FetchAction | None:
+    """Synthesize a FETCH action directly from a rich libmamba LINK record."""
+    if not all(_nonempty_str(link, k) for k in ("name", "version", "url")):
+        return None
+    if "depends" not in link or not (
+        link["depends"] is None or _is_str_list(link["depends"])
+    ):
+        return None
+    constrains = link.get("constrains")
+    if constrains is not None and not _is_str_list(constrains):
+        return None
+    if (digests := _extract_digests(link)) is None:
+        return None
+    url_path = pathlib.PurePosixPath(unquote(urlsplit(link["url"]).path))
+    return cast(
+        FetchAction,
+        {
+            **link,
+            "depends": list(link["depends"] or []),
+            "constrains": list(constrains or []),
+            "md5": digests[0],
+            "sha256": digests[1],
+            "fn": _nonempty_str(link, "fn") or url_path.name,
+            "subdir": _nonempty_str(link, "subdir") or url_path.parent.name,
+        },
+    )
 
 
 def _normalize_url_for_compare(url: str) -> str | None:
@@ -422,10 +451,11 @@ def _reconstruct_fetch_actions(
     dry_run_install: DryRunInstall | dict[str, dict[str, list[Any]]],
 ) -> DryRunInstall | dict[str, dict[str, list[Any]]]:
     """
-    Conda may choose to link a previously downloaded distribution from pkgs_dirs rather
-    than downloading a fresh one. Find the repodata record in existing distributions
-    that have only a LINK action, and use it to synthesize a corresponding FETCH action
-    with the metadata we need to extract for the package plan.
+    Conda and mamba omit FETCH actions for distributions already cached in
+    pkgs_dirs, emitting only LINK actions. Synthesize FETCH directly from rich
+    libmamba LINK records when complete metadata is already present, and fall
+    back to reading and validating repodata_record.json from pkgs_dirs for
+    sparse conda / mamba 1.x LINK records.
     """
     actions = dry_run_install["actions"]
     if "LINK" not in actions:
@@ -444,6 +474,9 @@ def _reconstruct_fetch_actions(
     pkgs_dirs: list[pathlib.Path] | None = None
     for link_pkg_name in link_only_names:
         link_action = link_actions[link_pkg_name]
+        if synthesized := _link_action_as_fetch(link_action):
+            actions["FETCH"].append(synthesized)
+            continue
         dist_name = _dist_name_from_link(link_action)
         if pkgs_dirs is None:
             pkgs_dirs = _get_pkgs_dirs(conda=conda, platform=platform)

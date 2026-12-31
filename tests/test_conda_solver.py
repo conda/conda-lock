@@ -1,5 +1,12 @@
+import functools
+import hashlib
+import http.server
+import io
 import json
+import os
 import subprocess
+import tarfile
+import threading
 
 from collections.abc import Callable
 from pathlib import Path
@@ -7,13 +14,16 @@ from typing import Any
 
 import pytest
 
-from conda_lock import conda_solver
+from ensureconda import platform_subdir
+from typing_extensions import override
+
+from conda_lock import conda_solver, invoke_conda
 from conda_lock.errors import CondaLockError
-from conda_lock.invoke_conda import describe_executable
+from conda_lock.invoke_conda import PathLike, conda_env_override, describe_executable
 from conda_lock.lockfile.v2prelim.models import HashModel, LockedDependency
 from conda_lock.lookup import DEFAULT_MAPPING_URL
 from conda_lock.models.channel import Channel
-from conda_lock.models.lock_spec import VersionedDependency
+from conda_lock.models.lock_spec import Dependency, VersionedDependency
 
 
 def test_solve_conda_merges_duplicate_dependency_specs(monkeypatch) -> None:
@@ -645,3 +655,322 @@ def test_update_specs_for_arch_initializes_missing_fetch_on_warm_update(
     by_name = {f["name"]: f for f in res["actions"]["FETCH"]}
     assert by_name["tzdata"]["version"] == "2024b"
     assert by_name["zlib"]["version"] == "1.3.1"
+
+
+def test_reconstruct_fetch_actions_synthesizes_rich_link_without_pkgs_dirs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rich LINK actions (mamba 2.x / micromamba 0.8+, including pre-2.8 null
+    depends and SHA256-only or MD5-only digests) synthesize FETCH in memory
+    without spawning _get_pkgs_dirs."""
+    monkeypatch.setattr(
+        conda_solver,
+        "_get_pkgs_dirs",
+        lambda **_: pytest.fail("_get_pkgs_dirs should not run for rich LINKs"),
+    )
+    dry_run: dict[str, Any] = {
+        "actions": {
+            "LINK": [
+                {
+                    "name": "leaf",
+                    "version": "1.0",
+                    "url": "https://example.org/ch/linux-64/leaf-1.0-0.conda",
+                    "md5": "a" * 32,
+                    "depends": None,
+                    "constrains": None,
+                },
+                {
+                    "name": "sha-only",
+                    "version": "2.0",
+                    "url": "https://example.org/ch/noarch/sha-only-2.0-0.conda",
+                    "fn": "custom-name.conda",
+                    "subdir": "custom-subdir",
+                    "sha256": "b" * 64,
+                    "depends": ["leaf >=1"],
+                    "constrains": ["opt >=2"],
+                },
+            ]
+        }
+    }
+    conda_solver._reconstruct_fetch_actions("micromamba", "linux-64", dry_run)
+    by_name = {f["name"]: f for f in dry_run["actions"]["FETCH"]}
+    assert by_name["leaf"]["depends"] == []
+    assert by_name["leaf"]["constrains"] == []
+    assert by_name["leaf"]["fn"] == "leaf-1.0-0.conda"
+    assert by_name["leaf"]["subdir"] == "linux-64"
+    assert by_name["sha-only"]["md5"] == ""
+    assert by_name["sha-only"]["sha256"] == "b" * 64
+    assert by_name["sha-only"]["fn"] == "custom-name.conda"
+    assert by_name["sha-only"]["subdir"] == "custom-subdir"
+    assert by_name["sha-only"]["constrains"] == ["opt >=2"]
+
+    base_rich = {
+        "name": "pkg",
+        "version": "1.0",
+        "url": "https://example.org/ch/linux-64/pkg-1.0-0.conda",
+        "md5": "a" * 32,
+        "depends": [],
+    }
+    for invalid in (
+        {**base_rich, "name": ""},
+        {**base_rich, "version": ""},
+        {**base_rich, "url": ""},
+        {k: v for k, v in base_rich.items() if k != "depends"},
+        {**base_rich, "depends": "bad"},
+        {**base_rich, "depends": [""]},
+        {**base_rich, "constrains": "bad"},
+        {**base_rich, "md5": 123},
+    ):
+        assert conda_solver._link_action_as_fetch(invalid) is None
+
+    # When depends is absent from LINK, fall back to pkgs_dirs.
+    dist = "partial-1.0-0"
+    _write_cached_record(
+        tmp_path,
+        dist,
+        {
+            "name": "partial",
+            "version": "1.0",
+            "build": "0",
+            "build_number": 0,
+            "subdir": "linux-64",
+            "fn": f"{dist}.conda",
+            "url": "https://example.org/ch/linux-64/partial-1.0-0.conda",
+            "md5": "c" * 32,
+            "depends": ["leaf >=1"],
+        },
+    )
+    monkeypatch.setattr(conda_solver, "_get_pkgs_dirs", lambda **_: [tmp_path])
+    partial_dry_run: dict[str, Any] = {
+        "actions": {
+            "LINK": [
+                {
+                    "name": "partial",
+                    "version": "1.0",
+                    "fn": f"{dist}.conda",
+                    "url": "https://example.org/ch/linux-64/partial-1.0-0.conda",
+                    "md5": "c" * 32,
+                }
+            ]
+        }
+    }
+    conda_solver._reconstruct_fetch_actions("conda", "linux-64", partial_dry_run)
+    assert partial_dry_run["actions"]["FETCH"][0]["depends"] == ["leaf >=1"]
+
+
+def _write_local_channel(
+    root: Path,
+    native_subdir: str,
+    packages: list[dict[str, Any]],
+    *,
+    sha256_only: bool = False,
+) -> dict[str, str]:
+    repodata: dict[str, dict[str, Any]] = {native_subdir: {}, "noarch": {}}
+    archive_md5: dict[str, str] = {}
+    for pkg in packages:
+        subdir = pkg.get("subdir", native_subdir)
+        fn = f"{pkg['name']}-{pkg['version']}-0.tar.bz2"
+        subdir_dir = root / subdir
+        subdir_dir.mkdir(parents=True, exist_ok=True)
+        index: dict[str, Any] = {
+            "name": pkg["name"],
+            "version": pkg["version"],
+            "build": "0",
+            "build_number": 0,
+            "subdir": subdir,
+            "depends": list(pkg.get("depends", [])),
+        }
+        if subdir == "noarch":
+            index["noarch"] = "generic"
+        archive = subdir_dir / fn
+        if not archive.exists():
+            with tarfile.open(archive, "w:bz2") as tf:
+                for member, raw in [
+                    ("info/index.json", json.dumps(index).encode()),
+                    ("info/files", b""),
+                ]:
+                    ti = tarfile.TarInfo(member)
+                    ti.size = len(raw)
+                    ti.mtime = 0
+                    tf.addfile(ti, io.BytesIO(raw))
+        raw_bytes = archive.read_bytes()
+        md5_hex = hashlib.md5(raw_bytes).hexdigest()
+        archive_md5[f"{pkg['name']}={pkg['version']}"] = md5_hex
+        record: dict[str, Any] = {
+            **index,
+            "size": len(raw_bytes),
+            "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        }
+        if not sha256_only:
+            record["md5"] = md5_hex
+        repodata[subdir][fn] = record
+
+    for subdir, pkgs in repodata.items():
+        subdir_dir = root / subdir
+        subdir_dir.mkdir(parents=True, exist_ok=True)
+        for repodata_name in ("repodata.json", "current_repodata.json"):
+            target = subdir_dir / repodata_name
+            prev_mtime = target.stat().st_mtime if target.exists() else None
+            target.write_text(
+                json.dumps(
+                    {
+                        "info": {"subdir": subdir},
+                        "packages": pkgs,
+                        "packages.conda": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            if prev_mtime is not None:
+                bumped = max(target.stat().st_mtime, int(prev_mtime) + 1)
+                os.utime(target, (bumped, bumped))
+    return archive_md5
+
+
+def test_warm_cache_solve_and_selective_update(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end regression test for #906 across conda, mamba, and micromamba:
+    warm caches (including mamba 2.6+ nested caches and SHA256-only channels)
+    and selective --update over authenticated HTTP port/token channels."""
+    native = platform_subdir()
+    rc = tmp_path / "condarc"
+    rc.write_text("channels: []\n", encoding="utf-8")
+    pkgs_cache = tmp_path / "pkgs_cache"
+    pkgs_cache.mkdir()
+    monkeypatch.setenv("CONDARC", str(rc))
+    monkeypatch.setenv("MAMBARC", str(rc))
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", str(tmp_path / "mamba_root"))
+    monkeypatch.setenv("CONDA_FLAGS", "")
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(pkgs_cache))
+
+    srv_root = tmp_path / "srv"
+    ch_dir = srv_root / "t" / "tok123" / "ch"
+    archive_md5 = _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "parent", "version": "1.0", "depends": ["leaf >=1"]},
+            {"name": "leaf", "version": "1.0", "subdir": "noarch"},
+        ],
+        sha256_only=True,
+    )
+
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        functools.partial(QuietHandler, directory=str(srv_root)),
+    )
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        channel = Channel.from_string(f"http://user:pw@127.0.0.1:{port}/t/tok123/ch")
+        specs: dict[str, Dependency] = {
+            "parent": VersionedDependency(name="parent", version="*"),
+            "leaf": VersionedDependency(name="leaf", version="*"),
+        }
+        cold = conda_solver.solve_conda(
+            conda=conda_exe,
+            specs=specs,
+            locked={},
+            update=[],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+        assert cold["parent"].dependencies == {"leaf": ">=1"}
+        assert cold["parent"].hash.md5 == ""
+        assert cold["parent"].hash.sha256
+
+        # Install into a throwaway prefix to warm CONDA_PKGS_DIRS, then re-solve.
+        subprocess.run(
+            [
+                str(conda_exe),
+                "create",
+                "-y",
+                "-p",
+                str(tmp_path / "warm_prefix"),
+                "--override-channels",
+                "-c",
+                f"http://user:pw@127.0.0.1:{port}/t/tok123/ch",
+                "parent",
+            ],
+            env=conda_env_override(native),
+            check=True,
+            capture_output=True,
+        )
+        warm = conda_solver.solve_conda(
+            conda=conda_exe,
+            specs=specs,
+            locked={},
+            update=[],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+        # Conda's classic and rattler solvers compute MD5 during extraction even
+        # when repodata.json publishes only SHA256.
+        for name, dep in warm.items():
+            assert dep.hash.md5 in {"", archive_md5[f"{name}={dep.version}"]}
+            assert (
+                dep.model_copy(
+                    update={"hash": HashModel(md5="", sha256=dep.hash.sha256)}
+                )
+                == cold[name]
+            )
+
+        # Publish parent 2.0 & leaf 2.0, warm parent 2.0 in a fresh cache dir so
+        # libmamba's HTTP repodata cache fetches the updated index, and
+        # selectively update only parent while keeping leaf locked at 1.0.
+        pkgs_cache_v2 = tmp_path / "pkgs_cache_v2"
+        pkgs_cache_v2.mkdir()
+        monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(pkgs_cache_v2))
+        _write_local_channel(
+            ch_dir,
+            native,
+            [
+                {"name": "parent", "version": "1.0", "depends": ["leaf >=1"]},
+                {"name": "parent", "version": "2.0", "depends": ["leaf >=1"]},
+                {"name": "leaf", "version": "1.0", "subdir": "noarch"},
+                {"name": "leaf", "version": "2.0", "subdir": "noarch"},
+            ],
+            sha256_only=True,
+        )
+        subprocess.run(
+            [
+                str(conda_exe),
+                "create",
+                "-y",
+                "-p",
+                str(tmp_path / "warm_prefix_v2"),
+                "--override-channels",
+                "-c",
+                f"http://user:pw@127.0.0.1:{port}/t/tok123/ch",
+                "parent=2.0",
+                "leaf=1.0",
+            ],
+            env=conda_env_override(native),
+            check=True,
+            capture_output=True,
+        )
+        updated = conda_solver.solve_conda(
+            conda=conda_exe,
+            specs=specs,
+            locked=warm,
+            update=["parent"],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+        assert updated["parent"].version == "2.0"
+        assert updated["leaf"].version == "1.0"
+    finally:
+        server.shutdown()
+        server.server_close()
