@@ -974,3 +974,94 @@ def test_warm_cache_solve_and_selective_update(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _isolate_solver_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    condarc_text: str = "channels: []\n",
+) -> Path:
+    rc = tmp_path / "condarc"
+    rc.write_text(condarc_text, encoding="utf-8")
+    pkgs_cache = tmp_path / "pkgs_cache"
+    pkgs_cache.mkdir()
+    monkeypatch.setenv("CONDARC", str(rc))
+    monkeypatch.setenv("MAMBARC", str(rc))
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", str(tmp_path / "mamba_root"))
+    monkeypatch.setenv("CONDA_FLAGS", "")
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(pkgs_cache))
+    return pkgs_cache
+
+
+def test_update_with_percent_encoded_epoch_url(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Percent-encoded '%21' epoch URLs (written by mamba 2 / micromamba 2)
+    must write unescaped '!' filenames in fake_conda_environment so conda
+    list --json does not reject the prefix record during --update."""
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "epoch-pkg", "version": "1!2.0"},
+            {"name": "target", "version": "1.0"},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    specs: dict[str, Dependency] = {
+        "epoch-pkg": VersionedDependency(name="epoch-pkg", version="*"),
+        "target": VersionedDependency(name="target", version="*"),
+    }
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs=specs,
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    # Ensure LockedDependency.url carries '%21' (mamba 2 and micromamba 2 emit
+    # '%21' in lockfile URLs, whereas conda emits unescaped '!').
+    initial["epoch-pkg"] = initial["epoch-pkg"].model_copy(
+        update={"url": initial["epoch-pkg"].url.replace("!", "%21")}
+    )
+    assert "%21" in initial["epoch-pkg"].url
+
+    with conda_solver.fake_conda_environment(initial.values(), native) as prefix:
+        meta_path = Path(prefix) / "conda-meta" / "epoch-pkg-1!2.0-0.json"
+        assert meta_path.is_file()
+        assert json.loads(meta_path.read_text(encoding="utf-8"))["fn"] == (
+            "epoch-pkg-1!2.0-0.tar.bz2"
+        )
+
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "epoch-pkg", "version": "1!2.0"},
+            {"name": "target", "version": "1.0"},
+            {"name": "target", "version": "2.0"},
+        ],
+    )
+    pkgs_cache_2 = tmp_path / "pkgs_cache_2"
+    pkgs_cache_2.mkdir()
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(pkgs_cache_2))
+    updated = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs=specs,
+        locked=initial,
+        update=["target"],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert updated["target"].version == "2.0"
+    assert updated["epoch-pkg"].version == "1!2.0"
+    assert updated["epoch-pkg"].url == initial["epoch-pkg"].url
