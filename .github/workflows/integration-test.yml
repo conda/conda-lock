@@ -163,6 +163,11 @@ jobs:
           path: lockfiles
       - name: Install GDAL with conda-lock
         run: |
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            # Copy instead of hardlinking from the package cache on macOS; see
+            # the comment in install-gdal-with-micromamba above.
+            export CONDA_ALWAYS_COPY=true
+          fi
           conda-lock install --log-level=DEBUG -n gdal-test-cl-lock lockfiles/conda-lock.yml
           conda-lock install --log-level=DEBUG -n gdal-test-cl-explicit lockfiles/conda-*.lock
           conda-lock install --log-level=DEBUG -n gdal-test-cl-env lockfiles/conda-*.lock.yml
@@ -204,6 +209,11 @@ jobs:
           path: lockfiles
       - name: Install GDAL with conda
         run: |
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            # Copy instead of hardlinking from the package cache on macOS; see
+            # the comment in install-gdal-with-micromamba above.
+            export CONDA_ALWAYS_COPY=true
+          fi
           # conda doesn't recognize the unified lockfile format conda-lock.yml, so skip it.
 
           # conda requires explicit lockfiles have a .txt extension
