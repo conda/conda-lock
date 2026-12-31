@@ -6,7 +6,6 @@ import platform
 import queue
 import random
 import socket
-import sys
 import threading
 import time
 
@@ -44,15 +43,17 @@ def determine_number_of_workers_in_concurrent_test(
     if concurrency_method == "multithreading":
         return 30
     elif concurrency_method == "multiprocessing":
-        if platform.system() == "Windows":
-            return 3
-        elif platform.system() == "Darwin":
-            return 5
-        elif platform.system() == "Linux":
+        start_method = (
+            multiprocessing.get_start_method(allow_none=True)
+            or multiprocessing.get_all_start_methods()[0]
+        )
+        if start_method == "fork":
             return 30
+        elif platform.system() == "Windows":
+            return 3
         else:
-            print(f"Unknown system: {platform.system()}", file=sys.stderr)
-            return 10
+            # spawn (macOS) and forkserver (Linux on Python 3.14+)
+            return 5
     else:
         raise ValueError(f"Invalid concurrency method: {concurrency_method}")
 
@@ -60,36 +61,54 @@ def determine_number_of_workers_in_concurrent_test(
 @contextmanager
 def _concurrent_download_patches(
     url: str,
+    num_workers: int,
     worker_names_emitting_lock_warnings: mp_Queue[str] | queue.Queue[str],
     worker_names_calling_requests_get: mp_Queue[str] | queue.Queue[str],
     request_count: Any,
+    state_lock: Any,
+    all_workers_accounted_for: Any,
+    accounted_workers: Any,
     current_worker_func: Callable[[], BaseProcess] | Callable[[], threading.Thread],
 ) -> Generator[None]:
     original_session_get = requests.Session.get
+
+    def _mark_worker_accounted_for(worker_name: str) -> None:
+        with state_lock:
+            accounted_workers[worker_name] = True
+            if len(accounted_workers) >= num_workers:
+                all_workers_accounted_for.set()
 
     def mock_get(self: requests.Session, *args: Any, **kwargs: Any) -> Any:
         request_url = args[0] if args else kwargs.get("url")
         # Only mock the expected URL used by this worker; delegate all other URLs
         if request_url == url:
-            # Workers start after 0-100 ms jitter
-            # Timeout occurs after 5 seconds
-            # Sleep of 9 should ensure all workers not grabbing the lock
-            # will actually time out. Sometimes it takes a while for subprocesses
-            # to start, so we offer a generous buffer on top of the 5 seconds.
-            time.sleep(9)
+            worker_name = current_worker_func().name
+            worker_names_calling_requests_get.put(worker_name)
+            with state_lock:
+                request_count.value += 1
+                accounted_workers[worker_name] = True
+                if len(accounted_workers) >= num_workers:
+                    all_workers_accounted_for.set()
+            # Hold the FileLock until every other worker has timed out once and
+            # logged a lock warning (with a finite fallback so regressions cannot
+            # hang the test suite).
+            all_workers_accounted_for.wait(timeout=15)
             response = MagicMock()
             response.content = b"content"
             response.status_code = 200
-            worker_name = current_worker_func().name
-            worker_names_calling_requests_get.put(worker_name)
-            request_count.value += 1
             return response
         else:
             return original_session_get(self, *args, **kwargs)
 
     def mock_warning(msg: str, *args: Any, **kwargs: Any) -> None:
         if "Failed to acquire lock" in msg:
-            worker_names_emitting_lock_warnings.put(current_worker_func().name)
+            worker_name = current_worker_func().name
+            worker_names_emitting_lock_warnings.put(worker_name)
+            _mark_worker_accounted_for(worker_name)
+            # Wait until every worker is accounted for before retrying FileLock
+            # so early waiters cannot time out a second time while mock_get is
+            # still waiting on a delayed straggler worker.
+            all_workers_accounted_for.wait(timeout=15)
 
     with (
         patch.object(requests.Session, "get", autospec=True, side_effect=mock_get),
@@ -100,30 +119,41 @@ def _concurrent_download_patches(
 
 def _concurrent_download_worker(
     url,
+    num_workers,
     cache_root,
     result_queue,
     worker_names_emitting_lock_warnings,
     worker_names_calling_requests_get,
     request_count,
+    state_lock,
+    start_barrier,
+    all_workers_accounted_for,
+    accounted_workers,
     current_worker_func,
     patch_in_worker,
 ):
     """Download the file in a worker and store the result in a queue."""
-    # Randomize which worker calls cached_download_file first
-    time.sleep(random.uniform(0, 0.1))
-
     patch_context = (
         _concurrent_download_patches(
             url,
+            num_workers,
             worker_names_emitting_lock_warnings,
             worker_names_calling_requests_get,
             request_count,
+            state_lock,
+            all_workers_accounted_for,
+            accounted_workers,
             current_worker_func,
         )
         if patch_in_worker
         else nullcontext()
     )
     with patch_context:
+        # Wait until all workers have finished starting up and importing modules
+        # before starting the FileLock timeout clock.
+        start_barrier.wait(timeout=60)
+        # Randomize which worker calls cached_download_file first
+        time.sleep(random.uniform(0, 0.05))
         result = cached_download_file(
             url, cache_subdir_name="test_cache", cache_root=cache_root
         )
@@ -621,8 +651,9 @@ def test_retries_read_timeout_before_succeeding(tmp_path: Path) -> None:
 def test_concurrent_cached_download_file(
     tmp_path: Path, concurrency_method: Literal["multiprocessing", "multithreading"]
 ):
-    """Test concurrent access to cached_download_file with 5 processes/threads."""
+    """Test concurrent access to cached_download_file across processes/threads."""
     url = f"https://example.com/test-{concurrency_method}.json"
+    num_workers = determine_number_of_workers_in_concurrent_test(concurrency_method)
 
     # Simple counter object for threading
     class Counter:
@@ -634,6 +665,10 @@ def test_concurrent_cached_download_file(
     worker_names_emitting_lock_warnings: mp_Queue[str] | queue.Queue[str]
     worker_names_calling_requests_get: mp_Queue[str] | queue.Queue[str]
     request_count: Any
+    state_lock: Any
+    start_barrier: Any
+    all_workers_accounted_for: Any
+    accounted_workers: Any
     current_worker_func: Callable[[], BaseProcess] | Callable[[], threading.Thread]
     Worker: type[multiprocessing.Process] | type[threading.Thread]
     worker_name_prefix: str
@@ -645,6 +680,10 @@ def test_concurrent_cached_download_file(
         worker_names_emitting_lock_warnings = manager_context.Queue()
         worker_names_calling_requests_get = manager_context.Queue()
         request_count = manager_context.Value("i", 0)
+        state_lock = manager_context.Lock()
+        start_barrier = manager_context.Barrier(num_workers)
+        all_workers_accounted_for = manager_context.Event()
+        accounted_workers = manager_context.dict()
         current_worker_func = multiprocessing.current_process
         Worker = multiprocessing.Process
         worker_name_prefix = "CachedDownloadFileProcess"
@@ -654,6 +693,10 @@ def test_concurrent_cached_download_file(
         worker_names_emitting_lock_warnings = queue.Queue()
         worker_names_calling_requests_get = queue.Queue()
         request_count = Counter()
+        state_lock = threading.Lock()
+        start_barrier = threading.Barrier(num_workers)
+        all_workers_accounted_for = threading.Event()
+        accounted_workers = {}
         current_worker_func = threading.current_thread
         Worker = threading.Thread
         worker_name_prefix = "CachedDownloadFileThread"
@@ -666,18 +709,22 @@ def test_concurrent_cached_download_file(
 
     with manager_context:
         # Create and start the workers
-        num_workers = determine_number_of_workers_in_concurrent_test(concurrency_method)
         worker_names = [f"{worker_name_prefix}-{i}" for i in range(num_workers)]
         workers = [
             Worker(
                 target=_concurrent_download_worker,
                 args=(
                     url,
+                    num_workers,
                     tmp_path,
                     results,
                     worker_names_emitting_lock_warnings,
                     worker_names_calling_requests_get,
                     request_count,
+                    state_lock,
+                    start_barrier,
+                    all_workers_accounted_for,
+                    accounted_workers,
                     current_worker_func,
                     patch_in_worker,
                 ),
@@ -690,9 +737,13 @@ def test_concurrent_cached_download_file(
             if patch_in_worker
             else _concurrent_download_patches(
                 url,
+                num_workers,
                 worker_names_emitting_lock_warnings,
                 worker_names_calling_requests_get,
                 request_count,
+                state_lock,
+                all_workers_accounted_for,
+                accounted_workers,
                 current_worker_func,
             )
         )
