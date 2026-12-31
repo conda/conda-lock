@@ -20,18 +20,32 @@ class FetchAction(TypedDict):
     version: str
 
 
-class LinkAction(TypedDict):
+class _LinkIdentity(TypedDict):
+    name: str
+    version: str
+
+
+class LinkAction(_LinkIdentity, total=False):
     """
-    LINK actions include only entries from conda-meta, notably missing
-    dependency and constraint information
+    LINK actions are sparse conda-meta summaries under conda / mamba 1.x, or
+    full repodata records under mamba 2.x / micromamba.
     """
 
     base_url: str
+    build: str
+    build_number: int
+    build_string: str
     channel: str
+    constrains: list[str] | None
+    depends: list[str] | None
     dist_name: str
-    name: str
+    fn: str
+    md5: str | None
     platform: str
-    version: str
+    sha256: str | None
+    subdir: str
+    timestamp: int
+    url: str
 
 
 class InstallActions(TypedDict):
