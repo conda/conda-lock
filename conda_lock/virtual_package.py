@@ -6,7 +6,7 @@ import pathlib
 from collections import defaultdict
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
-from importlib.resources import path
+from importlib.resources import as_file, files
 from types import TracebackType
 from typing import (
     Literal,
@@ -42,10 +42,6 @@ CONDA_VIRTUAL_PACKAGE_OVERRIDES = {
 }
 
 VirtualPackageVersion: TypeAlias = str
-
-
-with path("conda_lock", "default-virtual-packages.yaml") as p:
-    DEFAULT_VIRTUAL_PACKAGES_YAML_PATH = p
 
 
 class VirtualPackage(BaseModel):
@@ -266,12 +262,12 @@ def default_virtual_package_repodata(
 ) -> FakeRepoData:
     """An empty cuda_version indicates that CUDA is unavailable."""
     """Define a reasonable modern set of virtual packages that should be safe enough to assume"""
-    repodata = virtual_package_repo_from_specification(
-        DEFAULT_VIRTUAL_PACKAGES_YAML_PATH,
-        override_cuda_version=cuda_version,
-        add_duplicate_osx_package=True,
-    )
-    return repodata
+    with as_file(files("conda_lock").joinpath("default-virtual-packages.yaml")) as p:
+        return virtual_package_repo_from_specification(
+            p,
+            override_cuda_version=cuda_version,
+            add_duplicate_osx_package=True,
+        )
 
 
 class VirtualPackageSpecSubdir(BaseModel):
