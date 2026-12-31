@@ -1065,3 +1065,58 @@ def test_update_with_percent_encoded_epoch_url(
     assert updated["target"].version == "2.0"
     assert updated["epoch-pkg"].version == "1!2.0"
     assert updated["epoch-pkg"].url == initial["epoch-pkg"].url
+
+
+def test_to_fetch_action_derives_subdir_channel_and_unquoted_fn() -> None:
+    noarch_epoch = LockedDependency(
+        name="epoch-pkg",
+        version="1!2.0",
+        manager="conda",
+        platform="linux-64",
+        dependencies={"dep": ">=1"},
+        url="https://conda.anaconda.org/conda-forge/noarch/epoch-pkg-1%212.0-py_3.conda",
+        hash=HashModel(md5="a" * 32),
+    )
+    fetch = noarch_epoch.to_fetch_action()
+    assert fetch["subdir"] == "noarch"
+    assert fetch["channel"] == "https://conda.anaconda.org/conda-forge/noarch"
+    assert fetch["fn"] == "epoch-pkg-1!2.0-py_3.conda"
+    assert fetch["depends"] == ["dep >=1"]
+
+    root_file = LockedDependency(
+        name="tzdata",
+        version="2024a",
+        manager="conda",
+        platform="linux-64",
+        dependencies={},
+        url="file:///noarch/tzdata-2024a-0.conda",
+        hash=HashModel(md5="b" * 32),
+    )
+    assert root_file.to_fetch_action()["channel"] == "file:///noarch"
+    assert root_file.to_fetch_action()["subdir"] == "noarch"
+
+    cred_port = LockedDependency(
+        name="priv",
+        version="1.0",
+        manager="conda",
+        platform="linux-64",
+        dependencies={},
+        url="https://user:pass@example.com:8443/ch/noarch/priv-1.0-0.conda",
+        hash=HashModel(md5="d" * 32),
+    )
+    assert (
+        cred_port.to_fetch_action()["channel"]
+        == "https://user:pass@example.com:8443/ch/noarch"
+    )
+
+    wrong_subdir = LockedDependency(
+        name="bad",
+        version="1.0",
+        manager="conda",
+        platform="linux-64",
+        dependencies={},
+        url="https://conda.anaconda.org/conda-forge/osx-arm64/bad-1.0-0.conda",
+        hash=HashModel(md5="c" * 32),
+    )
+    with pytest.raises(ValueError, match="Platform mismatch"):
+        wrong_subdir.to_fetch_action()
