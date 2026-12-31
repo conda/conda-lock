@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 
 from ensureconda import platform_subdir
+from ensureconda.api import determine_conda_version
+from packaging.version import Version
 from typing_extensions import override
 
 from conda_lock import conda_solver, invoke_conda
@@ -1120,3 +1122,209 @@ def test_to_fetch_action_derives_subdir_channel_and_unquoted_fn() -> None:
     )
     with pytest.raises(ValueError, match="Platform mismatch"):
         wrong_subdir.to_fetch_action()
+
+
+def test_live_update_failure_reports_solver_diagnostics(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Real solver failures during fresh create and --update must report
+    libmamba log_history / solver_problems diagnostics (not ': None') and
+    non-JSON stderr/stdout errors (not JSONDecodeError)."""
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0"},
+            {"name": "root", "version": "2.0", "depends": ["missing >=1"]},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    exe_info = describe_executable(conda_exe)
+
+    capsys.readouterr()
+    with pytest.raises(subprocess.CalledProcessError):
+        conda_solver.solve_conda(
+            conda=conda_exe,
+            specs={"root": VersionedDependency(name="root", version=">=2")},
+            locked={},
+            update=[],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+    fresh_err = capsys.readouterr().err
+    assert f"Could not lock the environment for platform {native}" in fresh_err
+    assert "missing" in fresh_err or "Could not solve" in fresh_err
+
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={"root": VersionedDependency(name="root", version="1.*")},
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+
+    is_cpp_pre_1_4 = (
+        exe_info.version is not None
+        and exe_info.version < Version("1.4")
+        and (
+            exe_info.flavor == "micromamba"
+            or determine_conda_version(exe_info.path) == Version("0.0.0")
+        )
+    )
+    if not is_cpp_pre_1_4:
+        with pytest.raises(RuntimeError) as unsolvable_exc:
+            conda_solver.solve_conda(
+                conda=conda_exe,
+                specs={"root": VersionedDependency(name="root", version=">=2")},
+                locked=initial,
+                update=["root"],
+                platform=native,
+                channels=[channel],
+                mapping_url=DEFAULT_MAPPING_URL,
+            )
+        msg = str(unsolvable_exc.value)
+        assert ": None" not in msg
+        assert '{"success": false}' not in msg
+        assert "missing" in msg or "Could not solve" in msg
+
+    monkeypatch.setenv("CONDA_FLAGS", "--bogus-flag")
+    with pytest.raises(RuntimeError, match="--bogus-flag"):
+        conda_solver.solve_conda(
+            conda=conda_exe,
+            specs={"root": VersionedDependency(name="root", version="*")},
+            locked=initial,
+            update=["root"],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected"),
+    [
+        (
+            json.dumps({"message": "PackagesNotFoundError", "error": "secondary"}),
+            "",
+            "PackagesNotFoundError",
+        ),
+        (json.dumps({"error": "unsatisfiable pin"}), "", "unsatisfiable pin"),
+        (
+            json.dumps(
+                {
+                    "solver_problems": [
+                        "nothing provides missing >=1 needed by root-2.0-0"
+                    ],
+                    "success": False,
+                }
+            ),
+            "critical libmamba Could not solve for environment specs",
+            "critical libmamba Could not solve for environment specs\n"
+            "nothing provides missing >=1 needed by root-2.0-0",
+        ),
+        (
+            json.dumps({"solver_problems": ["nothing provides bar >=2"]}),
+            "",
+            "nothing provides bar >=2",
+        ),
+        (
+            json.dumps(
+                {
+                    "error": "header",
+                    "solver_problems": ["nothing provides bar >=2"],
+                }
+            ),
+            "ignored stderr",
+            "header\nnothing provides bar >=2",
+        ),
+        (
+            "warning banner\n"
+            + json.dumps(
+                {
+                    "log_history": [
+                        {"level": "info", "message": "starting"},
+                        {"level": "CRITICAL", "message": "nothing provides foo >=99"},
+                    ]
+                }
+            ),
+            "",
+            "nothing provides foo >=99",
+        ),
+        (
+            json.dumps(
+                {
+                    "log_history": [
+                        {"level": "info", "message": "starting"},
+                        {"level": "error", "message": "bad spec"},
+                    ]
+                }
+            ),
+            "",
+            "bad spec",
+        ),
+        (
+            json.dumps(
+                {"log_history": [{"level": "warning", "message": "fallback detail"}]}
+            ),
+            "",
+            "fallback detail",
+        ),
+        (json.dumps({"success": False}), "stderr detail", "stderr detail"),
+        (json.dumps({"success": False}), "", json.dumps({"success": False})),
+        ("plain-text solver failure", "", "plain-text solver failure"),
+        ("plain-text solver failure", "secondary stderr", "plain-text solver failure"),
+        ("", "plain-text stderr failure", "plain-text stderr failure"),
+        ("", "", "exit status 1"),
+    ],
+)
+def test_extract_solver_error_formats(stdout: str, stderr: str, expected: str) -> None:
+    proc = subprocess.CompletedProcess(["solver"], 1, stdout=stdout, stderr=stderr)
+    assert conda_solver._extract_solver_error(proc) == expected
+
+
+def test_solve_specs_for_arch_prints_extracted_error_on_failure(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    executable = fake_executable("micromamba", "2.10.0")
+    describe_executable(executable)
+    monkeypatch.setattr(
+        conda_solver.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout=json.dumps(
+                {
+                    "log_history": [
+                        {"level": "critical", "message": "nothing provides foo >=9"}
+                    ]
+                }
+            ),
+            stderr="",
+        ),
+    )
+    with pytest.raises(subprocess.CalledProcessError):
+        conda_solver.solve_specs_for_arch(
+            conda=executable,
+            channels=[Channel.from_string("conda-forge")],
+            specs=["foo >=9"],
+            platform="linux-64",
+        )
+    err = capsys.readouterr().err
+    header_before_proc_dump = err.partition("    Command:")[0]
+    assert (
+        "Could not lock the environment for platform linux-64"
+        in header_before_proc_dump
+    )
+    assert "nothing provides foo >=9" in header_before_proc_dump

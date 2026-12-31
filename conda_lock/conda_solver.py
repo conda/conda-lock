@@ -80,6 +80,46 @@ def extract_json_object(proc_stdout: str) -> str:
         return proc_stdout
 
 
+def _json_solver_error(err_json: Mapping[str, Any], raw_stderr: str) -> str | None:
+    if msg := _nonempty_str(err_json, "message"):
+        return msg
+    history = err_json.get("log_history")
+    if isinstance(history, list):
+        entries = [
+            ((_nonempty_str(item, "level") or "").lower(), item_msg)
+            for item in history
+            if isinstance(item, Mapping)
+            and (item_msg := _nonempty_str(item, "message"))
+        ]
+        severe = [m for level, m in entries if level in {"critical", "error", "fatal"}]
+        if chosen := (severe or [m for _, m in entries]):
+            return "\n".join(chosen)
+    problems_raw = err_json.get("solver_problems")
+    problems = (
+        [p.strip() for p in problems_raw if isinstance(p, str) and p.strip()]
+        if isinstance(problems_raw, list)
+        else []
+    )
+    header = _nonempty_str(err_json, "error")
+    if problems:
+        prefix = header or raw_stderr
+        return "\n".join([prefix, *problems] if prefix else problems)
+    return header
+
+
+def _extract_solver_error(proc: "subprocess.CompletedProcess[str]") -> str:
+    raw_stdout = (proc.stdout or "").strip()
+    raw_stderr = (proc.stderr or "").strip()
+    if raw_stdout:
+        try:
+            err_json = json.loads(extract_json_object(raw_stdout))
+        except json.JSONDecodeError:
+            err_json = None
+        if isinstance(err_json, Mapping):
+            return _json_solver_error(err_json, raw_stderr) or raw_stderr or raw_stdout
+    return raw_stdout or raw_stderr or f"exit status {proc.returncode}"
+
+
 def solve_conda(
     conda: PathLike,
     specs: dict[str, Dependency],
@@ -545,17 +585,7 @@ def solve_specs_for_arch(
     try:
         proc.check_returncode()
     except subprocess.CalledProcessError:
-        try:
-            err_json = json.loads(proc.stdout)
-            try:
-                message = err_json["message"]
-            except KeyError:
-                print("Message key not found in json! returning the full json text")
-                message = err_json
-        except json.JSONDecodeError as e:
-            print(f"Failed to parse json, {e}", file=sys.stderr)
-            message = proc.stdout
-
+        message = _extract_solver_error(proc)
         print(
             f"Could not lock the environment for platform {platform}", file=sys.stderr
         )
@@ -701,9 +731,9 @@ def update_specs_for_arch(
             try:
                 proc.check_returncode()
             except subprocess.CalledProcessError as exc:
-                err_json = json.loads(proc.stdout)
                 raise RuntimeError(
-                    f"Could not lock the environment for platform {platform}: {err_json.get('message')}"
+                    f"Could not lock the environment for platform {platform}: "
+                    f"{_extract_solver_error(proc)}"
                 ) from exc
 
             dryrun_install = json.loads(extract_json_object(proc.stdout))
