@@ -7,9 +7,9 @@
   "prHourlyLimit": 2,
   "packageRules": [
     {
-      "matchManagers": ["setup-cfg", "pip_requirements"],
+      "matchManagers": ["pep621", "pixi", "setup-cfg", "pip_requirements"],
       "enabled": true,
-      "rangeStrategy": "replace"
+      "rangeStrategy": "widen"
     },
     {
       "matchUpdateTypes": ["minor", "patch"],
