@@ -5,6 +5,7 @@
   ],
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
+  "minimumReleaseAge": "7 days",
   "packageRules": [
     {
       "matchManagers": ["pep621", "pixi", "setup-cfg", "pip_requirements"],
@@ -22,7 +23,8 @@
     {
       "matchManagers": ["github-actions"],
       "matchDepNames": ["python"],
-      "groupName": "Python in CI"
+      "groupName": "Python in CI",
+      "minimumReleaseAge": null
     }
   ]
 }
