@@ -1,53 +1,85 @@
 name: mkdocs
+
 on:
   push:
     branches:
       - main
+  pull_request:
+    paths:
+      - ".github/workflows/mkdocs.yml"
+      - "conda_lock/**"
+      - "docs/**"
+      - "environments/conda-lock.yml"
+      - "environments/conda-lock-python-3.14.yaml"
+      - "mkdocs.yml"
+      - "pyproject.toml"
   workflow_dispatch:
 
 # Default to bash in login mode; key to activating conda environment
-# https://github.com/mamba-org/provision-with-micromamba#IMPORTANT
+# https://github.com/mamba-org/provision-with-micromamba#important
 defaults:
   run:
-    shell: "bash -l {0}"
+    shell: "bash -leo pipefail {0}"
 
 # Deny all permissions by default
 permissions: {}
 
-env:
-  MICROMAMBA_VERSION: 'latest'
-
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    name: Deploy docs
+    name: Build docs
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # for mkdocs gh-deploy to push to gh-pages branch
+      contents: read
+    env:
+      PIP_UPLOADED_PRIOR_TO: "P7D"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: "recursive"
-          fetch-depth: 0       # Fetch all history for .GitInfo and .Lastmod
-          persist-credentials: true
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Configure Git Credentials
-        run: |
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-
-      - name: Install dependencies
+      - name: Install locked dependencies
         uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
-          micromamba-version: "${{ env.MICROMAMBA_VERSION }}"
-          environment-file: "environments/dev-environment.yaml"
+          environment-file: environments/conda-lock.yml
+          environment-name: conda-lock-dev
+          init-shell: bash
           cache-environment: true
+          create-args: >-
+            --category=main --category=dev
 
       - name: Install conda-lock
-        run: "pip install ."
+        run: |
+          pip install --no-deps .
+          pip check
 
-      - name: Deploy with mkdocs
-        run: mkdocs gh-deploy --force
+      - name: Build site with mkdocs
+        run: mkdocs build --site-dir site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    name: Deploy docs to GitHub Pages
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write  # for deploying to GitHub Pages
+      id-token: write  # for authenticating the GitHub Pages deployment
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
