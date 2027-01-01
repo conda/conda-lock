@@ -1,7 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver",
+    ":enablePreCommit"
   ],
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
@@ -15,6 +17,10 @@
     {
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "non-major dependencies"
+    },
+    {
+      "matchManagers": ["pre-commit"],
+      "groupName": "pre-commit hooks"
     },
     {
       "matchManagers": ["github-actions"],
