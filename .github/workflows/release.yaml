@@ -9,6 +9,10 @@ on:
       - published
   push:
     branches: [master, main]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yaml"
+      - "pyproject.toml"
   workflow_dispatch:
     inputs:
       ref:
@@ -18,17 +22,21 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.release.tag_name || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
   build:
+    name: Build Python distributions
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write  # for uploading artifacts
+    env:
+      UV_EXCLUDE_NEWER: "7 days"
+      UV_PYTHON_DOWNLOADS: "never"
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
         persist-credentials: false
@@ -39,10 +47,17 @@ jobs:
       with:
         python-version: "3.11"
 
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "latest-known"
+        require-checksums: "true"
+        enable-cache: "false"
+
     - name: build
       run: |
-        python -m pip install wheel twine build
-        python -m build
+        uv build --python 3.11
+      shell: bash
 
     - name: Check files
       run: |
@@ -51,7 +66,7 @@ jobs:
 
     - name: Test wheels
       run: |
-        python -m twine check --strict dist/*
+        uvx --python 3.11 twine check --strict dist/*
       shell: bash
 
     - name: Upload dist files for publication
