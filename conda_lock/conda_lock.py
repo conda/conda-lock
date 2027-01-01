@@ -1939,6 +1939,19 @@ def render(
     help="Name of the Pixi project",
 )
 @click.option(
+    "--pixi-exclude-newer",
+    type=str,
+    default=None,
+    help="Exclude packages newer than this timestamp or duration (e.g. '7d') in the generated pixi.toml.",
+)
+@click.option(
+    "--pixi-exclude-newer-exempt",
+    "pixi_exclude_newer_exemptions",
+    type=str,
+    multiple=True,
+    help="Exempt package matchspec(s) from --pixi-exclude-newer (e.g. 'ensureconda==1.9.0'); requires Pixi >= 0.84.",
+)
+@click.option(
     "--editable",
     type=str,
     multiple=True,
@@ -1969,6 +1982,8 @@ def render_lock_spec(  # noqa: C901
     metadata_yamls: Sequence[PathLike],
     stdout: bool,
     pixi_project_name: str | None,
+    pixi_exclude_newer: str | None,
+    pixi_exclude_newer_exemptions: Sequence[str],
     editable: Sequence[str],
 ) -> None:
     """Combine source files into a single lock specification"""
@@ -1982,6 +1997,14 @@ def render_lock_spec(  # noqa: C901
         )
     if pixi_project_name is not None and "pixi.toml" not in kinds:
         raise ValueError("The --pixi-project-name option is only valid for pixi.toml")
+    if pixi_exclude_newer is not None and "pixi.toml" not in kinds:
+        raise ValueError("The --pixi-exclude-newer option is only valid for pixi.toml")
+    if pixi_exclude_newer_exemptions and "pixi.toml" not in kinds:
+        raise ValueError(
+            "The --pixi-exclude-newer-exempt option is only valid for pixi.toml"
+        )
+    if pixi_exclude_newer_exemptions and pixi_exclude_newer is None:
+        raise ValueError("--pixi-exclude-newer-exempt requires --pixi-exclude-newer")
     if not stdout:
         raise NotImplementedError(
             "Only stdout is supported at the moment. Add `--stdout`."
@@ -2080,6 +2103,8 @@ def render_lock_spec(  # noqa: C901
         lockfile_path=lockfile_path,
         with_cuda=with_cuda,
         pixi_project_name=pixi_project_name,
+        pixi_exclude_newer=pixi_exclude_newer,
+        pixi_exclude_newer_exemptions=pixi_exclude_newer_exemptions,
         mapping_url=mapping_url,
         editables=editables,
     )
@@ -2098,6 +2123,8 @@ def do_render_lockspec(
     lockfile_path: pathlib.Path | None = None,
     with_cuda: str | None = None,
     pixi_project_name: str | None = None,
+    pixi_exclude_newer: str | None = None,
+    pixi_exclude_newer_exemptions: Sequence[str] = (),
     mapping_url: str,
     editables: list[EditableDependency] | None = None,
 ) -> None:
@@ -2130,6 +2157,8 @@ def do_render_lockspec(
             lock_spec=lock_spec,
             with_cuda=with_cuda,
             project_name=pixi_project_name,
+            exclude_newer=pixi_exclude_newer,
+            exclude_newer_exemptions=pixi_exclude_newer_exemptions,
             editables=editables,
         )
         if stdout:
