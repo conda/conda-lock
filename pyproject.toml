@@ -72,7 +72,7 @@ dependencies = [
     "zstandard >=0.15",
     # The following dependencies were added in the process of vendoring Poetry 2.0.1.
     "build >=1.2.1,<2.0.0",
-    "cachecontrol[filecache] >=0.14.0,<0.15.0",
+    "cachecontrol[filecache] >=0.14.0,<0.16.0",
     "crashtest >=0.4.1,<0.5.0",
     # 1.2.20 fixes Git/Dulwich disagreement on duplicate commit and tag headers.
     "dulwich >=1.2.20,<2",
