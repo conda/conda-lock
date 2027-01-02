@@ -12559,7 +12559,7 @@ packages:
   - jinja2
   - keyring>=25.1.0,<26.0.0
   - packaging>=24.0
-  - pkginfo>=1.12,<2.0
+  - pkginfo>=1.12,<2.1
   - platformdirs>=3.10.0,<5.0.0
   - pydantic>=2
   - pyproject-hooks>=1.0.0,<2.0.0
