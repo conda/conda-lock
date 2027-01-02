@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 from pathlib import PurePosixPath
 from typing import Literal
-from urllib.parse import SplitResult, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from pydantic import Field, ValidationInfo, field_validator
 
@@ -107,7 +107,7 @@ class BaseLockedDependency(StrictModel):
         path = PurePosixPath(parts.path)
 
         # platform directory is the parent of the filename
-        parsed_platform = path.parent.name  # e.g. "linux-64"
+        parsed_platform = path.parent.name  # e.g. "linux-64" or "noarch"
         # Note that self.platform is the concrete target platform.
         # Noarch packages can be installed on any platform, so such
         # a mismatch is no contradiction.
@@ -116,22 +116,10 @@ class BaseLockedDependency(StrictModel):
                 f"Platform mismatch for package {self.name} {self.version}. "
                 f"Expected '{self.platform}' but URL '{self.url}' contains '{parsed_platform}'."
             )
-        filename_with_extension = path.name  # e.g. "tzdata-2022g-h191b570_0.conda"
-
-        # base_url is everything up to the platform directory
-        base_url_path = str(path.parent.parent)  # e.g. "/conda-forge"
-        base_url_parts = SplitResult(
-            scheme=parts.scheme,  # e.g. "https"
-            netloc=parts.netloc,  # e.g. "user:pass@conda.anaconda.org"
-            path=base_url_path,  # e.g. "/conda-forge"
-            query="",
-            fragment="",
-        )
-        base_url = urlunsplit(
-            base_url_parts
-        )  # e.g. "https://user:pass@conda.anaconda.org/conda-forge"
-
-        channel_url = f"{base_url}/{self.platform}"  # e.g. "https://user:pass@conda.anaconda.org/conda-forge/linux-64"
+        filename_with_extension = unquote(
+            path.name
+        )  # e.g. "tzdata-2022g-h191b570_0.conda"
+        channel_url = urlunsplit((parts.scheme, parts.netloc, str(path.parent), "", ""))
 
         fetch_action = FetchAction(
             name=self.name,
@@ -143,7 +131,7 @@ class BaseLockedDependency(StrictModel):
             sha256=self.hash.sha256,
             depends=[f"{k} {v}".strip() for k, v in self.dependencies.items()],
             constrains=[],
-            subdir=self.platform,
+            subdir=parsed_platform,
             timestamp=0,
         )
         return fetch_action

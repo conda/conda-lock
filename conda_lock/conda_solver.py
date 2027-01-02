@@ -17,6 +17,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import contextmanager
+from functools import cache
 from posixpath import expandvars
 from textwrap import dedent
 from typing import (
@@ -26,6 +27,9 @@ from typing import (
 )
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from ensureconda.api import determine_conda_version
+from packaging.version import Version
+
 from conda_lock.errors import CondaLockError
 from conda_lock.interfaces.vendored_conda import MatchSpec
 from conda_lock.invoke_conda import (
@@ -33,6 +37,7 @@ from conda_lock.invoke_conda import (
     _get_conda_flags,
     conda_env_override,
     conda_pkgs_dir,
+    describe_executable,
     is_mamba,
     is_micromamba,
 )
@@ -78,6 +83,46 @@ def extract_json_object(proc_stdout: str) -> str:
         return proc_stdout[proc_stdout.index("{") : proc_stdout.rindex("}") + 1]
     except ValueError:
         return proc_stdout
+
+
+def _json_solver_error(err_json: Mapping[str, Any], raw_stderr: str) -> str | None:
+    if msg := _nonempty_str(err_json, "message"):
+        return msg
+    history = err_json.get("log_history")
+    if isinstance(history, list):
+        entries = [
+            ((_nonempty_str(item, "level") or "").lower(), item_msg)
+            for item in history
+            if isinstance(item, Mapping)
+            and (item_msg := _nonempty_str(item, "message"))
+        ]
+        severe = [m for level, m in entries if level in {"critical", "error", "fatal"}]
+        if chosen := (severe or [m for _, m in entries]):
+            return "\n".join(chosen)
+    problems_raw = err_json.get("solver_problems")
+    problems = (
+        [p.strip() for p in problems_raw if isinstance(p, str) and p.strip()]
+        if isinstance(problems_raw, list)
+        else []
+    )
+    header = _nonempty_str(err_json, "error")
+    if problems:
+        prefix = header or raw_stderr
+        return "\n".join([prefix, *problems] if prefix else problems)
+    return header
+
+
+def _extract_solver_error(proc: "subprocess.CompletedProcess[str]") -> str:
+    raw_stdout = (proc.stdout or "").strip()
+    raw_stderr = (proc.stderr or "").strip()
+    if raw_stdout:
+        try:
+            err_json = json.loads(extract_json_object(raw_stdout))
+        except json.JSONDecodeError:
+            err_json = None
+        if isinstance(err_json, Mapping):
+            return _json_solver_error(err_json, raw_stderr) or raw_stderr or raw_stdout
+    return raw_stdout or raw_stderr or f"exit status {proc.returncode}"
 
 
 def solve_conda(
@@ -494,6 +539,28 @@ def _reconstruct_fetch_actions(
     return dry_run_install
 
 
+@cache
+def _has_bundled_conda(path: pathlib.Path) -> bool:
+    try:
+        return determine_conda_version(path) != Version("0.0.0")
+    except (ValueError, UnicodeDecodeError):
+        return False
+
+
+def _accepts_no_default_packages(conda: PathLike) -> bool:
+    """Whether ``create`` accepts ``--no-default-packages``."""
+    executable = describe_executable(conda)
+    if executable.flavor in ("conda", "conda_standalone"):
+        return True
+    if (
+        executable.flavor == "mamba"
+        and executable.version is not None
+        and executable.version.major < 2
+    ):
+        return _has_bundled_conda(executable.path)
+    return False
+
+
 def solve_specs_for_arch(
     conda: PathLike,
     channels: Sequence[Channel],
@@ -523,6 +590,8 @@ def solve_specs_for_arch(
         "--dry-run",
         "--json",
     ]
+    if _accepts_no_default_packages(conda):
+        args.append("--no-default-packages")
     args.extend(_get_conda_flags(channels=channels, platform=platform))
     args.extend(specs)
     logger.info("%s using specs %s", platform, specs)
@@ -545,17 +614,7 @@ def solve_specs_for_arch(
     try:
         proc.check_returncode()
     except subprocess.CalledProcessError:
-        try:
-            err_json = json.loads(proc.stdout)
-            try:
-                message = err_json["message"]
-            except KeyError:
-                print("Message key not found in json! returning the full json text")
-                message = err_json
-        except json.JSONDecodeError as e:
-            print(f"Failed to parse json, {e}", file=sys.stderr)
-            message = proc.stdout
-
+        message = _extract_solver_error(proc)
         print(
             f"Could not lock the environment for platform {platform}", file=sys.stderr
         )
@@ -701,9 +760,9 @@ def update_specs_for_arch(
             try:
                 proc.check_returncode()
             except subprocess.CalledProcessError as exc:
-                err_json = json.loads(proc.stdout)
                 raise RuntimeError(
-                    f"Could not lock the environment for platform {platform}: {err_json.get('message')}"
+                    f"Could not lock the environment for platform {platform}: "
+                    f"{_extract_solver_error(proc)}"
                 ) from exc
 
             dryrun_install = json.loads(extract_json_object(proc.stdout))
@@ -760,7 +819,8 @@ def fake_conda_environment(
             channel = urlunsplit(
                 (url.scheme, url.hostname, str(path.parent), None, None)
             )
-            truncated_path = path
+            fn = unquote(path.name)
+            truncated_path = pathlib.PurePosixPath(fn)
             while truncated_path.suffix in {".tar", ".bz2", ".gz", ".conda"}:
                 truncated_path = truncated_path.with_suffix("")
             build = truncated_path.name.split("-")[-1]
@@ -777,7 +837,7 @@ def fake_conda_environment(
                 "build_number": build_number,
                 "version": dep.version,
                 "subdir": path.parent.name,
-                "fn": path.name,
+                "fn": fn,
                 "depends": [f"{k} {v}".strip() for k, v in dep.dependencies.items()],
             }
             # mamba requires these to be stringlike so null are not allowed here

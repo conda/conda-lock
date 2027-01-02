@@ -4,7 +4,9 @@ import http.server
 import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 
@@ -15,6 +17,8 @@ from typing import Any
 import pytest
 
 from ensureconda import platform_subdir
+from ensureconda.api import determine_conda_version
+from packaging.version import Version
 from typing_extensions import override
 
 from conda_lock import conda_solver, invoke_conda
@@ -974,3 +978,487 @@ def test_warm_cache_solve_and_selective_update(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _isolate_solver_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    condarc_text: str = "channels: []\n",
+) -> Path:
+    rc = tmp_path / "condarc"
+    rc.write_text(condarc_text, encoding="utf-8")
+    pkgs_cache = tmp_path / "pkgs_cache"
+    pkgs_cache.mkdir()
+    monkeypatch.setenv("CONDARC", str(rc))
+    monkeypatch.setenv("MAMBARC", str(rc))
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", str(tmp_path / "mamba_root"))
+    monkeypatch.setenv("CONDA_FLAGS", "")
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(pkgs_cache))
+    return pkgs_cache
+
+
+def test_update_with_percent_encoded_epoch_url(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Percent-encoded '%21' epoch URLs (written by mamba 2 / micromamba 2)
+    must write unescaped '!' filenames in fake_conda_environment so conda
+    list --json does not reject the prefix record during --update."""
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "epoch-pkg", "version": "1!2.0"},
+            {"name": "target", "version": "1.0"},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    specs: dict[str, Dependency] = {
+        "epoch-pkg": VersionedDependency(name="epoch-pkg", version="*"),
+        "target": VersionedDependency(name="target", version="*"),
+    }
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs=specs,
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    # Ensure LockedDependency.url carries '%21' (mamba 2 and micromamba 2 emit
+    # '%21' in lockfile URLs, whereas conda emits unescaped '!').
+    initial["epoch-pkg"] = initial["epoch-pkg"].model_copy(
+        update={"url": initial["epoch-pkg"].url.replace("!", "%21")}
+    )
+    assert "%21" in initial["epoch-pkg"].url
+
+    with conda_solver.fake_conda_environment(initial.values(), native) as prefix:
+        meta_path = Path(prefix) / "conda-meta" / "epoch-pkg-1!2.0-0.json"
+        assert meta_path.is_file()
+        assert json.loads(meta_path.read_text(encoding="utf-8"))["fn"] == (
+            "epoch-pkg-1!2.0-0.tar.bz2"
+        )
+
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "epoch-pkg", "version": "1!2.0"},
+            {"name": "target", "version": "1.0"},
+            {"name": "target", "version": "2.0"},
+        ],
+    )
+    pkgs_cache_2 = tmp_path / "pkgs_cache_2"
+    pkgs_cache_2.mkdir()
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(pkgs_cache_2))
+    updated = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs=specs,
+        locked=initial,
+        update=["target"],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert updated["target"].version == "2.0"
+    assert updated["epoch-pkg"].version == "1!2.0"
+    assert updated["epoch-pkg"].url == initial["epoch-pkg"].url
+
+
+def test_to_fetch_action_derives_subdir_channel_and_unquoted_fn() -> None:
+    noarch_epoch = LockedDependency(
+        name="epoch-pkg",
+        version="1!2.0",
+        manager="conda",
+        platform="linux-64",
+        dependencies={"dep": ">=1"},
+        url="https://conda.anaconda.org/conda-forge/noarch/epoch-pkg-1%212.0-py_3.conda",
+        hash=HashModel(md5="a" * 32),
+    )
+    fetch = noarch_epoch.to_fetch_action()
+    assert fetch["subdir"] == "noarch"
+    assert fetch["channel"] == "https://conda.anaconda.org/conda-forge/noarch"
+    assert fetch["fn"] == "epoch-pkg-1!2.0-py_3.conda"
+    assert fetch["depends"] == ["dep >=1"]
+
+    root_file = LockedDependency(
+        name="tzdata",
+        version="2024a",
+        manager="conda",
+        platform="linux-64",
+        dependencies={},
+        url="file:///noarch/tzdata-2024a-0.conda",
+        hash=HashModel(md5="b" * 32),
+    )
+    assert root_file.to_fetch_action()["channel"] == "file:///noarch"
+    assert root_file.to_fetch_action()["subdir"] == "noarch"
+
+    cred_port = LockedDependency(
+        name="priv",
+        version="1.0",
+        manager="conda",
+        platform="linux-64",
+        dependencies={},
+        url="https://user:pass@example.com:8443/ch/noarch/priv-1.0-0.conda",
+        hash=HashModel(md5="d" * 32),
+    )
+    assert (
+        cred_port.to_fetch_action()["channel"]
+        == "https://user:pass@example.com:8443/ch/noarch"
+    )
+
+    wrong_subdir = LockedDependency(
+        name="bad",
+        version="1.0",
+        manager="conda",
+        platform="linux-64",
+        dependencies={},
+        url="https://conda.anaconda.org/conda-forge/osx-arm64/bad-1.0-0.conda",
+        hash=HashModel(md5="c" * 32),
+    )
+    with pytest.raises(ValueError, match="Platform mismatch"):
+        wrong_subdir.to_fetch_action()
+
+
+def test_live_update_failure_reports_solver_diagnostics(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Real solver failures during fresh create and --update must report
+    libmamba log_history / solver_problems diagnostics (not ': None') and
+    non-JSON stderr/stdout errors (not JSONDecodeError)."""
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0"},
+            {"name": "root", "version": "2.0", "depends": ["missing >=1"]},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    exe_info = describe_executable(conda_exe)
+
+    capsys.readouterr()
+    with pytest.raises(subprocess.CalledProcessError):
+        conda_solver.solve_conda(
+            conda=conda_exe,
+            specs={"root": VersionedDependency(name="root", version=">=2")},
+            locked={},
+            update=[],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+    fresh_err = capsys.readouterr().err
+    assert f"Could not lock the environment for platform {native}" in fresh_err
+    assert "missing" in fresh_err or "Could not solve" in fresh_err
+
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={"root": VersionedDependency(name="root", version="1.*")},
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+
+    is_cpp_pre_1_4 = (
+        exe_info.version is not None
+        and exe_info.version < Version("1.4")
+        and (
+            exe_info.flavor == "micromamba"
+            or determine_conda_version(exe_info.path) == Version("0.0.0")
+        )
+    )
+    if not is_cpp_pre_1_4:
+        with pytest.raises(RuntimeError) as unsolvable_exc:
+            conda_solver.solve_conda(
+                conda=conda_exe,
+                specs={"root": VersionedDependency(name="root", version=">=2")},
+                locked=initial,
+                update=["root"],
+                platform=native,
+                channels=[channel],
+                mapping_url=DEFAULT_MAPPING_URL,
+            )
+        msg = str(unsolvable_exc.value)
+        assert ": None" not in msg
+        assert '{"success": false}' not in msg
+        assert "missing" in msg or "Could not solve" in msg
+
+    monkeypatch.setenv("CONDA_FLAGS", "--bogus-flag")
+    with pytest.raises(RuntimeError, match="--bogus-flag"):
+        conda_solver.solve_conda(
+            conda=conda_exe,
+            specs={"root": VersionedDependency(name="root", version="*")},
+            locked=initial,
+            update=["root"],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected"),
+    [
+        (
+            json.dumps({"message": "PackagesNotFoundError", "error": "secondary"}),
+            "",
+            "PackagesNotFoundError",
+        ),
+        (json.dumps({"error": "unsatisfiable pin"}), "", "unsatisfiable pin"),
+        (
+            json.dumps(
+                {
+                    "solver_problems": [
+                        "nothing provides missing >=1 needed by root-2.0-0"
+                    ],
+                    "success": False,
+                }
+            ),
+            "critical libmamba Could not solve for environment specs",
+            "critical libmamba Could not solve for environment specs\n"
+            "nothing provides missing >=1 needed by root-2.0-0",
+        ),
+        (
+            json.dumps({"solver_problems": ["nothing provides bar >=2"]}),
+            "",
+            "nothing provides bar >=2",
+        ),
+        (
+            json.dumps(
+                {
+                    "error": "header",
+                    "solver_problems": ["nothing provides bar >=2"],
+                }
+            ),
+            "ignored stderr",
+            "header\nnothing provides bar >=2",
+        ),
+        (
+            "warning banner\n"
+            + json.dumps(
+                {
+                    "log_history": [
+                        {"level": "info", "message": "starting"},
+                        {"level": "CRITICAL", "message": "nothing provides foo >=99"},
+                    ]
+                }
+            ),
+            "",
+            "nothing provides foo >=99",
+        ),
+        (
+            json.dumps(
+                {
+                    "log_history": [
+                        {"level": "info", "message": "starting"},
+                        {"level": "error", "message": "bad spec"},
+                    ]
+                }
+            ),
+            "",
+            "bad spec",
+        ),
+        (
+            json.dumps(
+                {"log_history": [{"level": "warning", "message": "fallback detail"}]}
+            ),
+            "",
+            "fallback detail",
+        ),
+        (json.dumps({"success": False}), "stderr detail", "stderr detail"),
+        (json.dumps({"success": False}), "", json.dumps({"success": False})),
+        ("plain-text solver failure", "", "plain-text solver failure"),
+        ("plain-text solver failure", "secondary stderr", "plain-text solver failure"),
+        ("", "plain-text stderr failure", "plain-text stderr failure"),
+        ("", "", "exit status 1"),
+    ],
+)
+def test_extract_solver_error_formats(stdout: str, stderr: str, expected: str) -> None:
+    proc = subprocess.CompletedProcess(["solver"], 1, stdout=stdout, stderr=stderr)
+    assert conda_solver._extract_solver_error(proc) == expected
+
+
+def test_solve_specs_for_arch_prints_extracted_error_on_failure(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    executable = fake_executable("micromamba", "2.10.0")
+    describe_executable(executable)
+    monkeypatch.setattr(
+        conda_solver.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout=json.dumps(
+                {
+                    "log_history": [
+                        {"level": "critical", "message": "nothing provides foo >=9"}
+                    ]
+                }
+            ),
+            stderr="",
+        ),
+    )
+    with pytest.raises(subprocess.CalledProcessError):
+        conda_solver.solve_specs_for_arch(
+            conda=executable,
+            channels=[Channel.from_string("conda-forge")],
+            specs=["foo >=9"],
+            platform="linux-64",
+        )
+    err = capsys.readouterr().err
+    header_before_proc_dump = err.partition("    Command:")[0]
+    assert (
+        "Could not lock the environment for platform linux-64"
+        in header_before_proc_dump
+    )
+    assert "nothing provides foo >=9" in header_before_proc_dump
+
+
+@pytest.mark.parametrize(
+    ("name", "version_output", "expects_flag"),
+    [
+        ("conda", "conda 24.11.3", True),
+        ("conda", "conda 0.0.0.dev0+placeholder", True),
+        ("conda", "1.5.12", False),
+        ("conda", "2.10.0", False),
+        ("conda-standalone", "conda 24.11.3", True),
+        ("mamba", "mamba 1.5.12\nconda 24.11.3", True),
+        ("mamba", "mamba 2.10.0\nconda 24.11.3", False),
+        ("mamba", "mamba 1.5.12\nconda not-a-version", False),
+        ("py-solver", "mamba 1.5.12\nconda 24.11.3", True),
+        ("mamba", "0.8.2", False),
+        ("mamba", "1.5.12", False),
+        ("mamba", "2.0.0rc4", False),
+        ("mamba", "2.10.0", False),
+        ("mamba", "unparseable", False),
+        ("micromamba", "0.8.2", False),
+        ("micromamba", "1.5.12", False),
+        ("micromamba", "2.10.0", False),
+        ("mamba2", "2.10.0", False),
+    ],
+)
+def test_solve_specs_for_arch_no_default_packages_by_flavor(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    version_output: str,
+    expects_flag: bool,
+) -> None:
+    executable = fake_executable(name, version_output)
+    describe_executable(executable)
+    real_run = subprocess.run
+    commands: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: Any) -> Any:
+        if "--version" in cmd:
+            return real_run(cmd, **kwargs)
+        commands.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"actions": {"LINK": [], "FETCH": []}}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(conda_solver.subprocess, "run", run)
+    conda_solver.solve_specs_for_arch(
+        conda=executable,
+        channels=[Channel.from_string("conda-forge")],
+        specs=["zlib"],
+        platform="linux-64",
+    )
+    assert ("--no-default-packages" in commands[0]) is expects_flag
+
+
+def test_live_create_ignores_condarc_default_packages(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = platform_subdir()
+    _isolate_solver_env(
+        tmp_path,
+        monkeypatch,
+        condarc_text=(
+            "channels: []\n"
+            "create_default_packages:\n"
+            "  - leaf=1.0\n"
+            "  - conflicting-default\n"
+            "  - unrequested-default\n"
+        ),
+    )
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0", "depends": ["leaf >=1"]},
+            {"name": "leaf", "version": "1.0"},
+            {"name": "leaf", "version": "2.0"},
+            {"name": "conflicting-default", "version": "1.0"},
+            {"name": "unrequested-default", "version": "1.0"},
+        ],
+    )
+    for repodata_name in ("repodata.json", "current_repodata.json"):
+        rp = ch_dir / native / repodata_name
+        data = json.loads(rp.read_text(encoding="utf-8"))
+        data["packages"]["conflicting-default-1.0-0.tar.bz2"]["constrains"] = [
+            "root <0"
+        ]
+        rp.write_text(json.dumps(data), encoding="utf-8")
+
+    channel = Channel.from_string(ch_dir.as_uri())
+    planned = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={"root": VersionedDependency(name="root", version="*")},
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert set(planned) == {"root", "leaf"}
+    assert planned["leaf"].version == "2.0"
+
+    # Also verify a micromamba binary copied under the filename 'mamba' is not
+    # sent --no-default-packages (which CLI11 rejects with exit status 109).
+    info = describe_executable(conda_exe)
+    if info.flavor == "micromamba":
+        renamed_dir = tmp_path / "renamed"
+        renamed_dir.mkdir()
+        renamed_mamba = renamed_dir / (
+            "mamba.exe" if sys.platform == "win32" else "mamba"
+        )
+        shutil.copy2(info.path, renamed_mamba)
+        cache_renamed = tmp_path / "pkgs_cache_renamed"
+        cache_renamed.mkdir()
+        monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(cache_renamed))
+        renamed_planned = conda_solver.solve_conda(
+            conda=renamed_mamba,
+            specs={"root": VersionedDependency(name="root", version="*")},
+            locked={},
+            update=[],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+        assert set(renamed_planned) == {"root", "leaf"}
+        assert renamed_planned["leaf"].version == "2.0"
