@@ -86,7 +86,7 @@ git commit -m "Add pixi.lock lock file"
 
     Each `--file` argument should include a path to some `environment.yml` or `pyproject.toml`.
 
-    The `--pixi-project-name` allows you to specify the name of the project.
+    The `--pixi-project-name` allows you to specify the name of the project, and `--pixi-exclude-newer` optionally sets a release-age cutoff (such as `7d` or an RFC 3339 timestamp) under `[project]`. When a newly required release falls inside that window, `--pixi-exclude-newer-exempt` (repeatable, e.g. `--pixi-exclude-newer-exempt ensureconda==1.9.0`, honored by Pixi `>= 0.84`) adds matchspec exemptions under `exclude-newer`.
 
     For Python development, you can optionally include one or more `--editable python-project-name=relative-path` arguments to specify local packages. For example,
 
@@ -103,6 +103,7 @@ git commit -m "Add pixi.lock lock file"
       --file=environments/dev-environment.yaml \
       --file=pyproject.toml \
       --pixi-project-name=conda-lock \
+      --pixi-exclude-newer=7d \
       --editable conda-lock=.
     ```
 

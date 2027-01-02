@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from tomlkit import TOMLDocument, comment, document, inline_table, item, table
@@ -16,6 +17,7 @@ from conda_lock.models.lock_spec import (
     VCSDependency,
     VersionedDependency,
 )
+from conda_lock.src_parser.conda_common import conda_spec_to_versioned_dep
 
 
 class TomlTableKey(NamedTuple):
@@ -34,10 +36,72 @@ class TomlTableKey(NamedTuple):
     manager: str
 
 
+def _normalize_pixi_version_spec(version: str) -> str:
+    clauses: list[str] = []
+    for clause in version.split("|"):
+        part = clause.strip()
+        if (
+            part
+            and not part.startswith(("=", "<", ">", "!", "~"))
+            and "*" not in part
+            and "," not in part
+        ):
+            clauses.append(f"=={part}")
+        else:
+            clauses.append(part)
+    return "|".join(clauses)
+
+
+def _format_exclude_newer_exemption(spec: str) -> tuple[str, str | InlineTable]:
+    stripped = spec.strip()
+    if not stripped:
+        raise ValueError(f"Invalid --pixi-exclude-newer-exempt specification: {spec!r}")
+    dep = conda_spec_to_versioned_dep(stripped, category="main")
+    if not dep.name or dep.name == "*":
+        raise ValueError(f"Invalid --pixi-exclude-newer-exempt specification: {spec!r}")
+    table_fields: dict[str, Any] = {}
+    if dep.version:
+        table_fields["version"] = _normalize_pixi_version_spec(dep.version)
+    if dep.build is not None:
+        table_fields["build"] = dep.build
+    if dep.conda_channel is not None:
+        table_fields["channel"] = dep.conda_channel
+    if not table_fields:
+        return dep.name, "*"
+    if list(table_fields.keys()) == ["version"]:
+        return dep.name, str(table_fields["version"])
+    return dep.name, _dict_to_inline_table(table_fields)
+
+
+def _build_exclude_newer_value(
+    exclude_newer: str,
+    exclude_newer_exemptions: Sequence[str],
+) -> str | InlineTable:
+    if not exclude_newer_exemptions:
+        return exclude_newer
+    exemptions: dict[str, Any] = {}
+    for spec in exclude_newer_exemptions:
+        pkg_name, pkg_val = _format_exclude_newer_exemption(spec)
+        if pkg_name in exemptions:
+            raise ValueError(
+                f"Duplicate --pixi-exclude-newer-exempt package {pkg_name!r}; "
+                f"combine versions into a single spec such as '{pkg_name}==1.0|==2.0'."
+            )
+        exemptions[pkg_name] = pkg_val
+    return _dict_to_inline_table(
+        {
+            "cutoff": exclude_newer,
+            "exemptions": _dict_to_inline_table(exemptions),
+        }
+    )
+
+
 def render_pixi_toml(
     *,
     lock_spec: LockSpecification,
     project_name: str | None = None,
+    exclude_newer: str | None = None,
+    exclude_newer_exemptions: Sequence[str] = (),
     with_cuda: str | None = None,
     editables: list[EditableDependency] | None = None,
 ) -> TOMLDocument:
@@ -65,16 +129,19 @@ def render_pixi_toml(
         # is a conflict.
         raise ValueError("Cannot have both 'main' and 'default' as categories/extras")
 
-    pixi_toml.add(
-        "project",
-        item(
-            dict(
-                name=project_name,
-                platforms=list(all_platforms),
-                channels=[channel.url for channel in lock_spec.channels],
-            )
-        ),
+    if exclude_newer_exemptions and exclude_newer is None:
+        raise ValueError("--pixi-exclude-newer-exempt requires --pixi-exclude-newer")
+
+    project_table: dict[str, Any] = dict(
+        name=project_name,
+        platforms=list(all_platforms),
+        channels=[channel.url for channel in lock_spec.channels],
     )
+    if exclude_newer is not None:
+        project_table["exclude-newer"] = _build_exclude_newer_value(
+            exclude_newer, exclude_newer_exemptions
+        )
+    pixi_toml.add("project", item(project_table))
     if len(lock_spec.channels) == 0:
         warn(
             "No channels defined in the lock file! Consider defining channels, e.g. "
