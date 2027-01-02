@@ -1462,3 +1462,18 @@ def test_live_create_ignores_condarc_default_packages(
         )
         assert set(renamed_planned) == {"root", "leaf"}
         assert renamed_planned["leaf"].version == "2.0"
+
+
+def test_fake_conda_environment_records_direct_spec_names() -> None:
+    with conda_solver.fake_conda_environment(
+        [], "linux-64", specs=["root >=2", "conda-forge::other <3"]
+    ) as prefix:
+        history_text = (Path(prefix) / "conda-meta" / "history").read_text(
+            encoding="utf-8"
+        )
+        assert '# update specs: ["root", "other"]' in history_text
+
+    with conda_solver.fake_conda_environment([], "linux-64") as empty_prefix:
+        assert (Path(empty_prefix) / "conda-meta" / "history").read_text(
+            encoding="utf-8"
+        ) == ""

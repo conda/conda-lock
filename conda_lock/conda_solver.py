@@ -794,7 +794,9 @@ def update_specs_for_arch(
 
 @contextmanager
 def fake_conda_environment(
-    locked: Iterable[LockedDependency], platform: str
+    locked: Iterable[LockedDependency],
+    platform: str,
+    specs: Sequence[str] = (),
 ) -> Generator[str]:
     """
     Create a fake conda prefix containing metadata corresponding to the provided dependencies
@@ -805,12 +807,24 @@ def fake_conda_environment(
         Previous solution
     platform :
         Target platform
+    specs :
+        Direct package specifications requested for this environment
 
     """
     with temporary_directory(prefix="conda-lock-fake-env-") as prefix:
         conda_meta = pathlib.Path(prefix) / "conda-meta"
         conda_meta.mkdir()
-        (conda_meta / "history").touch()
+        history = conda_meta / "history"
+        if specs:
+            direct_names = [MatchSpec(spec).name for spec in specs]
+            history.write_text(
+                "==> 2000-01-01 00:00:00 <==\n"
+                "# cmd: conda create\n"
+                f"# update specs: {json.dumps(direct_names)}\n",
+                encoding="utf-8",
+            )
+        else:
+            history.touch()
         for dep in (
             dep for dep in locked if dep.manager == "conda" and dep.platform == platform
         ):
