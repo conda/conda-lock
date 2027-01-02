@@ -48,9 +48,13 @@ class LinkAction(_LinkIdentity, total=False):
     url: str
 
 
-class InstallActions(TypedDict):
+class _RequiredInstallActions(TypedDict):
     LINK: list[LinkAction]
     FETCH: list[FetchAction]
+
+
+class InstallActions(_RequiredInstallActions, total=False):
+    UNLINK: list[LinkAction]
 
 
 class DryRunInstall(TypedDict):

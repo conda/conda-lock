@@ -673,6 +673,115 @@ def _get_installed_conda_packages(
     return installed
 
 
+def _unlinked_only_names(
+    dryrun_install: DryRunInstall | Mapping[str, Any],
+) -> set[str]:
+    actions = dryrun_install.get("actions") or {}
+    linked = {entry["name"] for entry in (actions.get("LINK") or [])}
+    unlinked = {entry["name"] for entry in (actions.get("UNLINK") or [])}
+    return unlinked - linked
+
+
+def _locked_dependency_closure(
+    roots: Iterable[str],
+    locked: Mapping[str, LockedDependency],
+    installed: Mapping[str, Any],
+) -> set[str]:
+    closure = set(roots).intersection(installed)
+    pending = list(closure)
+    while pending:
+        dep = locked.get(pending.pop())
+        if dep is not None:
+            for child in dep.dependencies:
+                if child in installed and child not in closure:
+                    closure.add(child)
+                    pending.append(child)
+    return closure
+
+
+def _held_installed_pin(name: str, entry: Mapping[str, Any]) -> str:
+    build = entry.get("build") or entry.get("build_string") or ""
+    return f"{name} =={entry['version']} {build}".strip()
+
+
+def _same_artifacts(
+    left: Mapping[str, Mapping[str, Any] | None],
+    right: Mapping[str, Mapping[str, Any] | None],
+) -> bool:
+    """Compare two LINK maps by artifact identity rather than full dicts, since
+    libmamba 2.0-2.5 can reorder an entry's ``depends`` list across runs."""
+
+    def _identity(entry: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
+        if entry is None:
+            return None
+        return (
+            entry.get("version"),
+            entry.get("build") or entry.get("build_string"),
+            entry.get("channel"),
+            entry.get("url"),
+        )
+
+    return {n: _identity(e) for n, e in left.items()} == {
+        n: _identity(e) for n, e in right.items()
+    }
+
+
+def _keep_compatible_pruned_specs(
+    dryrun_install: DryRunInstall,
+    args: Sequence[str],
+    prefix: str,
+    platform: str,
+    installed: Mapping[str, LinkAction],
+    locked: Mapping[str, LockedDependency],
+    spec_for_name: Mapping[str, str],
+    target_names: Sequence[str],
+) -> tuple[DryRunInstall, dict[str, LinkAction], set[str]]:
+    """Re-check requested packages that libmamba 2 pruned when an updated
+    package dropped its dependency on them."""
+    updated = {entry["name"]: entry for entry in dryrun_install["actions"]["LINK"]}
+    removed = _unlinked_only_names(dryrun_install)
+    missing = removed.intersection(spec_for_name)
+    if not missing:
+        return dryrun_install, updated, removed
+
+    preserved = _locked_dependency_closure(missing, locked, installed)
+    retry_targets = [spec_for_name[name] for name in target_names]
+    held_pins = [_held_installed_pin(name, installed[name]) for name in sorted(missing)]
+    cmd = [
+        str(arg)
+        for arg in [
+            *args,
+            "-p",
+            prefix,
+            "--json",
+            "--dry-run",
+            *retry_targets,
+            *held_pins,
+        ]
+    ]
+    logger.debug(f"Running command {shlex.join(cmd)}")
+    proc = subprocess.run(  # noqa: UP022  # Poetry monkeypatch breaks capture_output
+        cmd,
+        env=conda_env_override(platform),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf8",
+    )
+    if proc.returncode != 0:
+        return dryrun_install, updated, removed
+    plan = json.loads(extract_json_object(proc.stdout))
+    if not plan.get("success", True):
+        return dryrun_install, updated, removed
+    linked = {
+        entry["name"]: entry
+        for entry in ((plan.get("actions") or {}).get("LINK") or [])
+    }
+    still_removed = _unlinked_only_names(plan)
+    if _same_artifacts(linked, updated) and still_removed == removed - preserved:
+        return dryrun_install, updated, still_removed
+    return dryrun_install, updated, removed
+
+
 def update_specs_for_arch(
     conda: PathLike,
     specs: list[str],
@@ -701,12 +810,13 @@ def update_specs_for_arch(
 
     """
 
-    with fake_conda_environment(locked.values(), platform=platform) as prefix:
+    with fake_conda_environment(
+        locked.values(), platform=platform, specs=specs
+    ) as prefix:
         installed = _get_installed_conda_packages(conda, platform, prefix)
         spec_for_name = {MatchSpec(v).name: v for v in specs}
-        to_update = [
-            spec_for_name[name] for name in set(installed).intersection(update)
-        ]
+        target_names = sorted(set(installed).intersection(update))
+        to_update = [spec_for_name[name] for name in target_names]
         dryrun_install: DryRunInstall
         if to_update:
             # NB: [micro]mamba and mainline conda have different semantics for `install` and `update`
@@ -766,18 +876,38 @@ def update_specs_for_arch(
                 ) from exc
 
             dryrun_install = json.loads(extract_json_object(proc.stdout))
+            if "actions" not in dryrun_install:
+                dryrun_install["actions"] = {"LINK": [], "FETCH": []}
+            if "LINK" not in dryrun_install["actions"]:
+                dryrun_install["actions"]["LINK"] = []
+            if "FETCH" not in dryrun_install["actions"]:
+                dryrun_install["actions"]["FETCH"] = []
+            dryrun_install, updated, removed = _keep_compatible_pruned_specs(
+                dryrun_install=dryrun_install,
+                args=args,
+                prefix=prefix,
+                platform=platform,
+                installed=installed,
+                locked=locked,
+                spec_for_name=spec_for_name,
+                target_names=target_names,
+            )
         else:
             dryrun_install = {"actions": {"LINK": [], "FETCH": []}}
+            updated = {}
+            removed = set()
 
-        if "actions" not in dryrun_install:
-            dryrun_install["actions"] = {"LINK": [], "FETCH": []}
-        if "LINK" not in dryrun_install["actions"]:
-            dryrun_install["actions"]["LINK"] = []
-        if "FETCH" not in dryrun_install["actions"]:
-            dryrun_install["actions"]["FETCH"] = []
-
-        updated = {entry["name"]: entry for entry in dryrun_install["actions"]["LINK"]}
-        for package in set(installed).difference(updated):
+        removed_names = [name for name in sorted(removed) if name in spec_for_name]
+        if removed_names:
+            removed_specs = [spec_for_name[name] for name in removed_names]
+            raise RuntimeError(
+                f"Could not lock the environment for platform {platform}: "
+                f"updating {to_update} removed requested package(s) "
+                f"{removed_specs}"
+            )
+        for package in [
+            name for name in installed if name not in updated and name not in removed
+        ]:
             # This is the case where the package is unchanged.
             # First create a FETCH action based on the original lockfile entry.
             original_lockfile_entry = locked[package]

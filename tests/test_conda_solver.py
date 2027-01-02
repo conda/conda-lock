@@ -23,7 +23,12 @@ from typing_extensions import override
 
 from conda_lock import conda_solver, invoke_conda
 from conda_lock.errors import CondaLockError
-from conda_lock.invoke_conda import PathLike, conda_env_override, describe_executable
+from conda_lock.invoke_conda import (
+    PathLike,
+    conda_env_override,
+    describe_executable,
+    is_mamba,
+)
 from conda_lock.lockfile.v2prelim.models import HashModel, LockedDependency
 from conda_lock.lookup import DEFAULT_MAPPING_URL
 from conda_lock.models.channel import Channel
@@ -774,17 +779,20 @@ def _write_local_channel(
     archive_md5: dict[str, str] = {}
     for pkg in packages:
         subdir = pkg.get("subdir", native_subdir)
-        fn = f"{pkg['name']}-{pkg['version']}-0.tar.bz2"
+        build = pkg.get("build", "0")
+        fn = f"{pkg['name']}-{pkg['version']}-{build}.tar.bz2"
         subdir_dir = root / subdir
         subdir_dir.mkdir(parents=True, exist_ok=True)
         index: dict[str, Any] = {
             "name": pkg["name"],
             "version": pkg["version"],
-            "build": "0",
+            "build": build,
             "build_number": 0,
             "subdir": subdir,
             "depends": list(pkg.get("depends", [])),
         }
+        if "constrains" in pkg:
+            index["constrains"] = list(pkg["constrains"])
         if subdir == "noarch":
             index["noarch"] = "generic"
         archive = subdir_dir / fn
@@ -1477,3 +1485,641 @@ def test_fake_conda_environment_records_direct_spec_names() -> None:
         assert (Path(empty_prefix) / "conda-meta" / "history").read_text(
             encoding="utf-8"
         ) == ""
+
+
+def test_update_preserves_untouched_direct_specs_when_constraints_change(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selective --update must not enforce edited constraints on non-target
+    direct dependencies."""
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0"},
+            {"name": "root", "version": "2.0"},
+            {"name": "other", "version": "1.0"},
+            {"name": "other", "version": "2.0"},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={
+            "root": VersionedDependency(name="root", version="<2"),
+            "other": VersionedDependency(name="other", version="<2"),
+        },
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert initial["root"].version == "1.0"
+    assert initial["other"].version == "1.0"
+
+    cache_upd = tmp_path / "pkgs_cache_upd"
+    cache_upd.mkdir()
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(cache_upd))
+    updated = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={
+            "root": VersionedDependency(name="root", version=">1"),
+            "other": VersionedDependency(name="other", version=">1"),
+        },
+        locked=initial,
+        update=["root"],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert updated["root"].version == "2.0"
+    assert updated["other"].version == "1.0"
+
+
+def test_update_specs_for_arch_drops_unlinked_and_holds_pruned_specs(
+    fake_executable: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert conda_solver._unlinked_only_names({"actions": {"LINK": []}}) == set()
+    assert conda_solver._unlinked_only_names(
+        {
+            "actions": {
+                "LINK": [{"name": "root", "version": "2.0"}],
+                "UNLINK": [
+                    {"name": "root", "version": "1.0"},
+                    {"name": "helper", "version": "1.0"},
+                ],
+            }
+        }
+    ) == {"helper"}
+
+    executable = fake_executable("micromamba", "2.10.0")
+    describe_executable(executable)
+    real_run = subprocess.run
+    monkeypatch.setattr(
+        conda_solver,
+        "_get_installed_conda_packages",
+        lambda conda, platform, prefix: {
+            "root": {"name": "root", "version": "1.0", "build": "0"},
+            "helper": {"name": "helper", "version": "1.0", "build": "cpu_0"},
+            "extra": {"name": "extra", "version": "1.0", "build_string": "py_0"},
+            "guard": {"name": "guard", "version": "1.0", "build": "0"},
+            "obsolete": {"name": "obsolete", "version": "1.0", "build": "0"},
+        },
+    )
+    root_link = {
+        "name": "root",
+        "version": "2.0",
+        "build": "0",
+        "channel": "conda-forge",
+        "url": "https://conda.anaconda.org/conda-forge/linux-64/root-2.0-0.tar.bz2",
+        "dist_name": "root-2.0-0",
+        "depends": ["a", "b"],
+    }
+    root_fetch = {
+        "name": "root",
+        "version": "2.0",
+        "fn": "root-2.0-0.tar.bz2",
+        "url": "https://conda.anaconda.org/conda-forge/linux-64/root-2.0-0.tar.bz2",
+        "subdir": "linux-64",
+        "md5": "a" * 32,
+    }
+    unlinked_plan = {
+        "actions": {
+            "LINK": [root_link],
+            "UNLINK": [
+                {"name": "root", "version": "1.0", "build": "0"},
+                {"name": "helper", "version": "1.0", "build": "cpu_0"},
+                {"name": "extra", "version": "1.0", "build_string": "py_0"},
+                {"name": "obsolete", "version": "1.0", "build": "0"},
+            ],
+            "FETCH": [root_fetch],
+        }
+    }
+    locked_deps = {
+        "helper": LockedDependency(
+            name="helper",
+            version="1.0",
+            manager="conda",
+            platform="linux-64",
+            url="https://conda.anaconda.org/conda-forge/linux-64/helper-1.0-cpu_0.tar.bz2",
+            hash=HashModel(md5="b" * 32),
+        ),
+        "extra": LockedDependency(
+            name="extra",
+            version="1.0",
+            manager="conda",
+            platform="linux-64",
+            url="https://conda.anaconda.org/conda-forge/linux-64/extra-1.0-py_0.tar.bz2",
+            hash=HashModel(md5="e" * 32),
+        ),
+        "guard": LockedDependency(
+            name="guard",
+            version="1.0",
+            manager="conda",
+            platform="linux-64",
+            url="https://conda.anaconda.org/conda-forge/linux-64/guard-1.0-0.tar.bz2",
+            hash=HashModel(md5="c" * 32),
+        ),
+        "obsolete": LockedDependency(
+            name="obsolete",
+            version="1.0",
+            manager="conda",
+            platform="linux-64",
+            url="https://conda.anaconda.org/conda-forge/linux-64/obsolete-1.0-0.tar.bz2",
+            hash=HashModel(md5="f" * 32),
+        ),
+    }
+
+    for rejected_retry in [
+        subprocess.CompletedProcess(["x"], 1, stdout="", stderr="conflict"),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "success": False,
+                    "actions": {
+                        "LINK": [root_link],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    },
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [
+                            {
+                                **root_link,
+                                "url": "https://other.invalid/root-2.0-0.tar.bz2",
+                            }
+                        ],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [
+                            {
+                                **{k: v for k, v in root_link.items() if k != "build"},
+                                "build_string": "1",
+                            }
+                        ],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [
+                            root_link,
+                            {"name": "bonus", "version": "1.0", "build": "0"},
+                        ],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [],
+                        "UNLINK": [
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [{**root_link, "version": "1.5"}],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [{**root_link, "build": "1"}],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [{**root_link, "channel": "other"}],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [root_link],
+                        "UNLINK": [{"name": "root", "version": "1.0", "build": "0"}],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess(
+            ["x"],
+            0,
+            stdout=json.dumps(
+                {
+                    "actions": {
+                        "LINK": [root_link],
+                        "UNLINK": [
+                            {"name": "root", "version": "1.0", "build": "0"},
+                            {"name": "obsolete", "version": "1.0", "build": "0"},
+                            {"name": "guard", "version": "1.0", "build": "0"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        ),
+    ]:
+        calls_rej: list[list[str]] = []
+
+        def run_rejected(
+            cmd: list[str], _resp: Any = rejected_retry, **kwargs: Any
+        ) -> Any:
+            if "--version" in cmd:
+                return real_run(cmd, **kwargs)
+            calls_rej.append(cmd)
+            if len(calls_rej) == 1:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps(unlinked_plan), stderr=""
+                )
+            return _resp
+
+        monkeypatch.setattr(conda_solver.subprocess, "run", run_rejected)
+        with pytest.raises(
+            RuntimeError,
+            match=(
+                r"updating \['root >=2'\] removed requested package\(s\) "
+                r"\['extra >=1', 'helper >=1'\]"
+            ),
+        ):
+            conda_solver.update_specs_for_arch(
+                conda=executable,
+                specs=["root >=2", "helper >=1", "extra >=1", "guard *"],
+                locked=locked_deps,
+                update=["root"],
+                platform="linux-64",
+                channels=[Channel.from_string("conda-forge")],
+            )
+        assert len(calls_rej) == 2
+        assert calls_rej[1][calls_rej[1].index("--dry-run") + 1 :] == [
+            "root >=2",
+            "extra ==1.0 py_0",
+            "helper ==1.0 cpu_0",
+        ]
+
+    nested_locked = {
+        "helper": LockedDependency(
+            name="helper",
+            version="1.0",
+            manager="conda",
+            platform="linux-64",
+            url="https://conda.anaconda.org/conda-forge/linux-64/helper-1.0-0.tar.bz2",
+            hash=HashModel(md5="b" * 32),
+            dependencies={"leaf": ">=1", "__unix": ""},
+        ),
+        "leaf": LockedDependency(
+            name="leaf",
+            version="1.0",
+            manager="conda",
+            platform="linux-64",
+            url="https://conda.anaconda.org/conda-forge/linux-64/leaf-1.0-0.tar.bz2",
+            hash=HashModel(md5="d" * 32),
+            dependencies={"tail": ">=1"},
+        ),
+    }
+    assert conda_solver._locked_dependency_closure(
+        {"helper"},
+        nested_locked,
+        {"helper": {}, "leaf": {}, "tail": {}, "obsolete": {}},
+    ) == {"helper", "leaf", "tail"}
+
+    calls_trans: list[list[str]] = []
+
+    def run_transitive(cmd: list[str], **kwargs: Any) -> Any:
+        if "--version" in cmd:
+            return real_run(cmd, **kwargs)
+        calls_trans.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps(unlinked_plan), stderr=""
+        )
+
+    monkeypatch.setattr(conda_solver.subprocess, "run", run_transitive)
+    transitive_res = conda_solver.update_specs_for_arch(
+        conda=executable,
+        specs=["root >=2", "guard *"],
+        locked=locked_deps,
+        update=["root"],
+        platform="linux-64",
+        channels=[Channel.from_string("conda-forge")],
+    )
+    assert len(calls_trans) == 1
+    assert sorted(e["name"] for e in transitive_res["actions"]["LINK"]) == [
+        "guard",
+        "root",
+    ]
+
+
+def test_update_drops_unlinked_transitive_packages(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When root 2.0 declares constrains: ['helper <0'] and helper is purely
+    transitive, --update root drops helper from the solution."""
+    if is_mamba(conda_exe):
+        pytest.skip("mamba pins all non-target installed package versions")
+    exe_info = describe_executable(conda_exe)
+    if (
+        exe_info.flavor == "conda"
+        and exe_info.version is not None
+        and exe_info.version < Version("4.8")
+    ):
+        pytest.skip("conda < 4.8 does not uninstall conflicting transitive packages")
+    if (
+        exe_info.version is not None
+        and exe_info.version < Version("0.22")
+        and (
+            exe_info.flavor == "micromamba"
+            or determine_conda_version(exe_info.path) == Version("0.0.0")
+        )
+    ):
+        pytest.skip(
+            "micromamba < 0.22 does not auto-uninstall conflicting packages on update"
+        )
+
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0", "depends": ["helper >=1"]},
+            {"name": "helper", "version": "1.0"},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={"root": VersionedDependency(name="root", version="*")},
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert set(initial) == {"root", "helper"}
+
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0", "depends": ["helper >=1"]},
+            {"name": "root", "version": "2.0", "constrains": ["helper <0"]},
+            {"name": "helper", "version": "1.0"},
+        ],
+    )
+    cache_trans = tmp_path / "pkgs_cache_trans"
+    cache_trans.mkdir()
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(cache_trans))
+    updated = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={"root": VersionedDependency(name="root", version=">=2")},
+        locked=initial,
+        update=["root"],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert set(updated) == {"root"}
+    assert updated["root"].version == "2.0"
+
+
+def test_update_rejects_unlinked_requested_package(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When helper is explicitly requested in specs alongside root >=2 and
+    root 2.0 declares constrains: ['helper <0'], --update root fails cleanly
+    with RuntimeError instead of carrying helper forward or raising KeyError."""
+    exe_info = describe_executable(conda_exe)
+    if (
+        exe_info.version is not None
+        and exe_info.version < Version("1.4")
+        and (
+            exe_info.flavor == "micromamba"
+            or determine_conda_version(exe_info.path) == Version("0.0.0")
+        )
+    ):
+        pytest.skip("micromamba < 1.4 does not enforce update version bounds")
+
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0", "depends": ["helper >=1"]},
+            {"name": "helper", "version": "1.0"},
+        ],
+    )
+    channel = Channel.from_string(ch_dir.as_uri())
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs={
+            "root": VersionedDependency(name="root", version="*"),
+            "helper": VersionedDependency(name="helper", version="*"),
+        },
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert set(initial) == {"root", "helper"}
+
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            {"name": "root", "version": "1.0", "depends": ["helper >=1"]},
+            {"name": "root", "version": "2.0", "constrains": ["helper <0"]},
+            {"name": "helper", "version": "1.0"},
+        ],
+    )
+    cache_upd = tmp_path / "pkgs_cache_upd"
+    cache_upd.mkdir()
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(cache_upd))
+    with pytest.raises(RuntimeError, match="Could not lock the environment"):
+        conda_solver.solve_conda(
+            conda=conda_exe,
+            specs={
+                "root": VersionedDependency(name="root", version=">=2"),
+                "helper": VersionedDependency(name="helper", version="*"),
+            },
+            locked=initial,
+            update=["root"],
+            platform=native,
+            channels=[channel],
+            mapping_url=DEFAULT_MAPPING_URL,
+        )
+
+
+def test_update_keeps_compatible_direct_spec_when_dependency_edge_dropped(
+    conda_exe: PathLike,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When root 1.0 depended on helper >=1 (with nested dependencies leaf ->
+    tail) plus obsolete >=1, and root 2.0 drops those dependencies without
+    conflicting with helper, --update root preserves helper 1.0 and its
+    dependency closure (leaf, tail) at their locked artifacts without upgrading
+    untargeted helper, and still drops obsolete on libmamba 2."""
+    native = platform_subdir()
+    _isolate_solver_env(tmp_path, monkeypatch)
+    ch_dir = tmp_path / "channel"
+    packages_v1 = [
+        {
+            "name": "root",
+            "version": "1.0",
+            "depends": ["helper >=1", "obsolete >=1"],
+        },
+        {"name": "helper", "version": "1.0", "depends": ["leaf >=1"]},
+        {"name": "leaf", "version": "1.0", "depends": ["tail >=1"]},
+        {"name": "tail", "version": "1.0"},
+        {"name": "obsolete", "version": "1.0"},
+    ]
+    _write_local_channel(ch_dir, native, packages_v1)
+    channel = Channel.from_string(ch_dir.as_uri())
+    open_specs: dict[str, Dependency] = {
+        "root": VersionedDependency(name="root", version="*"),
+        "helper": VersionedDependency(name="helper", version="*"),
+    }
+    initial = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs=open_specs,
+        locked={},
+        update=[],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert set(initial) == {"root", "helper", "leaf", "tail", "obsolete"}
+
+    _write_local_channel(
+        ch_dir,
+        native,
+        [
+            *packages_v1,
+            {"name": "root", "version": "2.0"},
+            {"name": "helper", "version": "2.0", "depends": ["leaf >=1"]},
+        ],
+    )
+    exe_info = describe_executable(conda_exe)
+    is_libmamba2 = (
+        exe_info.flavor in ("mamba", "micromamba")
+        and exe_info.version is not None
+        and exe_info.version.major >= 2
+    )
+    cache_dir = tmp_path / "pkgs_cache_edge"
+    cache_dir.mkdir()
+    monkeypatch.setattr(invoke_conda, "CONDA_PKGS_DIRS", str(cache_dir))
+    updated = conda_solver.solve_conda(
+        conda=conda_exe,
+        specs=open_specs,
+        locked=initial,
+        update=["root"],
+        platform=native,
+        channels=[channel],
+        mapping_url=DEFAULT_MAPPING_URL,
+    )
+    assert updated["root"].version == "2.0"
+    assert updated["helper"].version == "1.0"
+    for retained_name in ("leaf", "tail", "helper"):
+        assert updated[retained_name].url == initial[retained_name].url
+        assert updated[retained_name].hash == initial[retained_name].hash
+    if is_libmamba2:
+        assert set(updated) == {"root", "helper", "leaf", "tail"}
